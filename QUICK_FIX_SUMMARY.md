@@ -10,7 +10,7 @@
 ### 2. **New Debugging Tools** ✅
 - **Health Check Endpoint**: `/health/` - Verify backend is running
 - **Database Test Command**: `python manage.py test_database`
-- **Environment Template**: `env.template` - Shows all required variables
+- **Environment Template**: `.env.example` - Shows all required variables
 
 ### 3. **Documentation** ✅
 - **TROUBLESHOOTING.md**: Complete troubleshooting guide
@@ -82,7 +82,7 @@ curl https://cleverdining-2.onrender.com/health/
 
 ### Documentation:
 ```
-✓ env.template (environment variables reference)
+✓ .env.example (environment variables reference)
 ✓ TROUBLESHOOTING.md (complete troubleshooting guide)
 ✓ RENDER_DEPLOYMENT.md (Render setup guide)
 ✓ QUICK_FIX_SUMMARY.md (this file)

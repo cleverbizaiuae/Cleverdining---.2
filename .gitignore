@@ -1,0 +1,17 @@
+# Secrets: never commit real environment files.
+.env
+.env.local
+.env.*.local
+!.env.example
+
+# Local databases and backups
+*.sqlite3
+*.sqlite3-journal
+*.zip
+
+# Playwright output (traces contain auth tokens)
+test-results/
+playwright-report/
+
+# OS / editor
+.DS_Store
