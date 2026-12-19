@@ -5,6 +5,7 @@ from .adapters import (
     CashAdapter,
     PayTabsAdapter,
     PaymeAdapter,
+    PaystackAdapter,
     AdyenAdapter,
     WorldpayAdapter,
     SumUpAdapter,
@@ -34,6 +35,12 @@ import hashlib
 
 channel_layer = get_channel_layer()
 PAYMENT_EPSILON = Decimal("0.01")
+
+# Providers that offer a payment method next to the restaurant's main card
+# processor (for example mobile money in Ghana). Guests pick them explicitly, so
+# they work without being the single "active" gateway, and generic card
+# checkout only falls back to them when nothing else is configured.
+ADD_ON_PROVIDERS = {"paystack"}
 
 
 def _to_decimal(value):
@@ -159,6 +166,7 @@ class PaymentService:
         'cash': CashAdapter,
         'paytabs': PayTabsAdapter,
         'payme': PaymeAdapter,
+        'paystack': PaystackAdapter,
         'adyen': AdyenAdapter,
         'worldpay': WorldpayAdapter,
         'sumup': SumUpAdapter,
@@ -302,6 +310,19 @@ class PaymentService:
                 is_active=True,
                 is_enabled=True,
             ).first()
+            if not gateway and explicit_requested and resolved_provider in ADD_ON_PROVIDERS:
+                gateway = next(
+                    (
+                        candidate
+                        for candidate in PaymentGateway.objects.filter(
+                            restaurant=restaurant,
+                            provider=resolved_provider,
+                            is_enabled=True,
+                        ).exclude(connection_status="disabled")
+                        if candidate.has_credentials()
+                    ),
+                    None,
+                )
             if not gateway and not explicit_requested:
                 gateway = PaymentGateway.objects.filter(
                     restaurant=restaurant,
@@ -327,7 +348,11 @@ class PaymentService:
                 is_enabled=True,
             ).order_by("provider")
             configured_gateway = next(
-                (candidate for candidate in candidates if candidate.has_credentials()),
+                (
+                    candidate
+                    for candidate in sorted(candidates, key=lambda item: item.provider in ADD_ON_PROVIDERS)
+                    if candidate.has_credentials()
+                ),
                 None,
             )
             if configured_gateway:
@@ -423,6 +448,9 @@ class PaymentService:
             final_amount = _to_decimal(amount) if amount is not None else _to_decimal(order.total_price)
 
         request_metadata = dict(metadata or {})
+        if (provider or "").strip().lower() == "paystack":
+            # The guest chose "Mobile Money"; keep Paystack Checkout on that channel.
+            request_metadata["requested_method"] = "mobile_money"
         if bill:
             request_metadata.update(
                 {
@@ -752,6 +780,7 @@ class PaymentService:
             or request.headers.get("Cko-Signature")
             or request.headers.get("cko-signature")
             or request.headers.get("Checkout-Signature")
+            or request.headers.get("X-Paystack-Signature")
             or ""
         )
         return (
@@ -890,7 +919,7 @@ class PaymentService:
     @staticmethod
     def handle_webhook(provider, request):
         provider = (provider or "").strip().lower()
-        if provider in {"stripe", "checkout"}:
+        if provider in {"stripe", "checkout", "paystack"}:
             raise ValidationError("Use the gateway-specific webhook URL: /api/payment-providers/{provider}/webhook/{gateway_id}/")
         # This is tricky because we need to know WHICH restaurant/gateway to use to verify the signature.
         # Usually webhooks are per-account or have a way to identify the account in the payload.

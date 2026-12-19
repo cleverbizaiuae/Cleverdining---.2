@@ -74,9 +74,9 @@ REGION_CONFIG: Dict[str, RegionSettings] = {
         "country_code": "+233",
         "country_alpha2": "GH",
         "default_payment_provider": "stripe",
-        # Stripe accepts GHS card payments. Mobile money (MTN MoMo etc.) is not
-        # integrated yet, so cash remains the only other option.
-        "payments": ["stripe", "cash"],
+        # Stripe accepts GHS card payments. Paystack adds mobile money
+        # (MTN MoMo, Telecel Cash, AirtelTigo Money) alongside cards.
+        "payments": ["stripe", "paystack", "cash"],
     },
 }
 

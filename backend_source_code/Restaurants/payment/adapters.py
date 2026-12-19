@@ -4,6 +4,7 @@ import stripe
 import requests
 import hmac
 import hashlib
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from urllib.parse import urlparse
 from urllib.parse import parse_qsl, urlencode, urlunparse
 from django.conf import settings
@@ -693,6 +694,225 @@ class PaymeAdapter(PaymentAdapter):
             if not hmac.compare_digest(computed, str(signature).strip()):
                 raise ValidationError("Invalid Payme webhook signature")
         return self.verify_payment(data)
+
+
+class PaystackAdapter(PaymentAdapter):
+    """
+    Paystack Checkout (hosted page) for Ghana mobile money and cards.
+
+    Flow: initialize a transaction with our own reference, redirect the guest to
+    Paystack's authorization_url, then confirm the result server-side with the
+    Verify Transaction API (guest return) or a signed ``charge.success`` webhook.
+    Docs: https://paystack.com/docs/payments/accept-payments/
+    Mobile money: https://paystack.com/docs/v2/gh/payments/channels/mobile-money
+    """
+    API_BASE = "https://api.paystack.co"
+    SUPPORTED_CURRENCIES = {"GHS"}
+    MOBILE_MONEY_CHANNELS = ["mobile_money"]
+    DEFAULT_CHANNELS = ["mobile_money", "card"]
+    SUCCESS_STATUSES = {"success"}
+    FAILED_STATUSES = {"failed", "abandoned", "reversed"}
+
+    def _secret_key(self):
+        return self.gateway.get_decrypted_secret()
+
+    def _headers(self):
+        return {
+            "Authorization": f"Bearer {self._secret_key()}",
+            "Content-Type": "application/json",
+        }
+
+    def _expected_currency(self):
+        restaurant = getattr(self.gateway, "restaurant", None)
+        currency = (getattr(restaurant, "currency", "") or "").strip().upper()
+        return currency or "GHS"
+
+    @staticmethod
+    def _to_minor_units(amount):
+        # Paystack amounts are in the currency subunit (pesewas for GHS).
+        return int((Decimal(str(amount)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+    @staticmethod
+    def _from_minor_units(amount):
+        if amount in (None, ""):
+            return None
+        try:
+            return float(Decimal(str(amount)) / 100)
+        except (InvalidOperation, ValueError):
+            return None
+
+    @staticmethod
+    def _guest_email(order):
+        # Paystack requires an email on every transaction, but guests check out
+        # without one. Use a per-order placeholder on a configurable domain.
+        domain = (getattr(settings, "PAYSTACK_GUEST_EMAIL_DOMAIN", "") or "guests.cleverbiz.ai").strip()
+        return f"order-{order.id}@{domain}"
+
+    @staticmethod
+    def _new_reference(order):
+        import uuid
+        return f"cd-{order.id}-{uuid.uuid4().hex[:16]}"
+
+    def create_payment_session(self, order, success_url, cancel_url, amount=None, metadata=None):
+        currency = _order_currency(order)
+        if currency not in self.SUPPORTED_CURRENCIES:
+            raise ValidationError("Mobile money via Paystack is only available for GHS restaurants")
+
+        final_amount = amount if amount is not None else order.total_price
+        amount_minor = self._to_minor_units(final_amount)
+        if amount_minor <= 0:
+            raise ValidationError("Payment amount must be greater than zero")
+
+        request_metadata = dict(metadata or {})
+        requested_method = request_metadata.pop("requested_method", "")
+        channels = self.MOBILE_MONEY_CHANNELS if requested_method == "mobile_money" else self.DEFAULT_CHANNELS
+
+        reference = self._new_reference(order)
+        final_metadata = {
+            "order_id": str(order.id),
+            "restaurant_id": str(order.restaurant.id),
+            "gateway_id": str(getattr(self.gateway, "id", "")),
+            # Shown as the Cancel button on Paystack Checkout.
+            "cancel_action": cancel_url,
+        }
+        final_metadata.update({key: str(value) for key, value in request_metadata.items() if value is not None})
+
+        payload = {
+            "email": self._guest_email(order),
+            "amount": str(amount_minor),
+            "currency": currency,
+            "reference": reference,
+            # Paystack also appends ?trxref=&reference=; session_id keeps the
+            # guest app's existing verification path working.
+            "callback_url": _append_query(success_url, session_id=reference, provider="paystack"),
+            "channels": channels,
+            "metadata": final_metadata,
+        }
+
+        try:
+            response = requests.post(
+                f"{self.API_BASE}/transaction/initialize",
+                json=payload,
+                headers=self._headers(),
+                timeout=15,
+            )
+        except requests.RequestException as exc:
+            raise ValidationError(f"Paystack connection failed: {str(exc)}")
+        try:
+            data = response.json()
+        except ValueError:
+            raise ValidationError("Paystack returned an invalid response")
+
+        body = data.get("data") or {}
+        authorization_url = body.get("authorization_url")
+        if response.status_code not in (200, 201) or not data.get("status") or not authorization_url:
+            raise ValidationError(f"Paystack could not start the payment: {data.get('message') or 'unknown error'}")
+
+        return {
+            "url": authorization_url,
+            "transaction_id": body.get("reference") or reference,
+            "provider": "paystack",
+            "status": "pending",
+            "raw_response": {
+                "access_code": body.get("access_code"),
+                "reference": body.get("reference") or reference,
+                "channels": channels,
+                "currency": currency,
+                "amount_minor": amount_minor,
+            },
+        }
+
+    def _query_transaction(self, reference):
+        from urllib.parse import quote
+
+        try:
+            response = requests.get(
+                f"{self.API_BASE}/transaction/verify/{quote(str(reference), safe='')}",
+                headers=self._headers(),
+                timeout=15,
+            )
+            data = response.json()
+        except requests.RequestException as exc:
+            raise ValidationError("Paystack could not verify this payment at the moment") from exc
+        except ValueError as exc:
+            raise ValidationError("Paystack returned an invalid verification response") from exc
+        if response.status_code == 404:
+            return {"status": "failed", "reference": reference, "gateway_response": "Transaction not found"}
+        if response.status_code != 200 or not data.get("status"):
+            raise ValidationError("Paystack could not verify this payment at the moment")
+        return data.get("data") or {}
+
+    def _result_from_transaction(self, transaction, fallback_reference=None):
+        reference = transaction.get("reference") or fallback_reference
+        if fallback_reference and reference and str(reference) != str(fallback_reference):
+            raise ValidationError("Paystack returned a different payment reference")
+        status = str(transaction.get("status") or "").lower()
+        currency = str(transaction.get("currency") or "").upper()
+        summary = {
+            "transaction_id": reference,
+            "paystack_status": status,
+            "channel": transaction.get("channel"),
+            "currency": currency,
+            "gateway_response": transaction.get("gateway_response"),
+            "paystack_id": transaction.get("id"),
+        }
+        if status in self.SUCCESS_STATUSES:
+            if currency and currency != self._expected_currency():
+                return {**summary, "status": "failed", "reason": "currency_mismatch"}
+            return {
+                **summary,
+                "status": "completed",
+                "amount": self._from_minor_units(transaction.get("amount")),
+                "meta": transaction.get("metadata") if isinstance(transaction.get("metadata"), dict) else {},
+            }
+        if status in self.FAILED_STATUSES:
+            return {**summary, "status": "failed"}
+        # ongoing / pending / processing / queued: the guest may still be
+        # approving the prompt on their phone.
+        return {**summary, "status": "pending"}
+
+    def verify_payment(self, data):
+        data = data if isinstance(data, dict) else {}
+        reference = (
+            data.get("reference")
+            or data.get("trxref")
+            or data.get("session_id")
+            or data.get("transaction_id")
+        )
+        if not reference:
+            raise ValidationError("Paystack reference is required")
+        # Never trust client-supplied status; always ask Paystack.
+        transaction = self._query_transaction(reference)
+        return self._result_from_transaction(transaction, fallback_reference=reference)
+
+    def verify_webhook(self, request):
+        signature = request.headers.get("X-Paystack-Signature") or request.headers.get("x-paystack-signature")
+        if not signature:
+            raise ValidationError("Missing Paystack webhook signature")
+        secret = self._secret_key()
+        if not secret:
+            raise ValidationError("Paystack secret key is not configured for this gateway")
+        expected = hmac.new(secret.encode("utf-8"), request.body, hashlib.sha512).hexdigest()
+        if not hmac.compare_digest(expected.lower(), str(signature).strip().lower()):
+            raise ValidationError("Invalid Paystack webhook signature")
+
+        try:
+            payload = json.loads(request.body)
+        except ValueError:
+            raise ValidationError("Invalid Paystack webhook payload")
+        event = str(payload.get("event") or "")
+        transaction = payload.get("data") or {}
+        reference = transaction.get("reference")
+        event_id = f"{event}:{reference or transaction.get('id') or hashlib.sha256(request.body).hexdigest()}"
+
+        if event == "charge.success":
+            result = self._result_from_transaction(transaction)
+            # Webhooks only fire for terminal events; treat a non-success status
+            # inside charge.success as something to re-check, not a failure.
+            if result["status"] == "pending":
+                result["status"] = "ignored"
+            return {**result, "provider_event_id": event_id, "event_type": event}
+        return {"provider_event_id": event_id, "status": "ignored", "event_type": event, "transaction_id": reference}
 
 
 class CashAdapter(PaymentAdapter):

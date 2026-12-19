@@ -79,7 +79,7 @@ export default function CheckoutPage() {
     }
   }, [orderId, isBulkCheckout, navigate]);
 
-  const [paymentMethod, setPaymentMethod] = useState<'card' | 'cash' | 'payme' | 'apple_pay' | 'google_pay'>('cash');
+  const [paymentMethod, setPaymentMethod] = useState<'card' | 'cash' | 'payme' | 'mobile_money' | 'apple_pay' | 'google_pay'>('cash');
   const [orderData, setOrderData] = useState<any>(null);
   const [allOrders, setAllOrders] = useState<any[]>([]);
   const [billSummary, setBillSummary] = useState<BillSummary | null>(null);
@@ -101,11 +101,6 @@ export default function CheckoutPage() {
     }
   }, [splitType, isBulkCheckout]);
 
-  useEffect(() => {
-    if (!isBulkCheckout && splitType !== "full_bill" && ["cash", "apple_pay", "google_pay"].includes(paymentMethod)) {
-      setPaymentMethod("card");
-    }
-  }, [splitType, isBulkCheckout, paymentMethod]);
 
   const toSafeNumber = (value: unknown): number => {
     if (typeof value === "number") return Number.isFinite(value) ? value : 0;
@@ -141,15 +136,34 @@ export default function CheckoutPage() {
 
   // Get restaurant ID from order data for wallet availability check
   const restaurantId = orderData?.restaurant || allOrders[0]?.restaurant || null;
-  const { available: onlinePaymentAvailable, loading: onlinePaymentLoading } =
-    useOnlinePaymentAvailability(restaurantId);
+  const {
+    available: onlinePaymentAvailable,
+    mobileMoneyAvailable,
+    loading: onlinePaymentLoading,
+  } = useOnlinePaymentAvailability(restaurantId);
+  const anyOnlinePaymentAvailable = onlinePaymentAvailable || mobileMoneyAvailable;
   const { availability: walletAvailability, loading: walletLoading } = useWalletAvailability(restaurantId);
 
   useEffect(() => {
-    if (!onlinePaymentLoading && !onlinePaymentAvailable && paymentMethod !== "cash") {
+    if (onlinePaymentLoading || paymentMethod === "cash") return;
+    const methodAvailable = paymentMethod === "mobile_money" ? mobileMoneyAvailable : onlinePaymentAvailable;
+    if (!methodAvailable) {
       setPaymentMethod("cash");
     }
-  }, [onlinePaymentAvailable, onlinePaymentLoading, paymentMethod]);
+  }, [onlinePaymentAvailable, mobileMoneyAvailable, onlinePaymentLoading, paymentMethod]);
+
+  useEffect(() => {
+    if (!isBulkCheckout && splitType !== "full_bill" && ["cash", "apple_pay", "google_pay"].includes(paymentMethod)) {
+      // Split payments need an online method: prefer card, else mobile money.
+      if (onlinePaymentAvailable) {
+        setPaymentMethod("card");
+      } else if (mobileMoneyAvailable) {
+        setPaymentMethod("mobile_money");
+      } else {
+        setPaymentMethod("card");
+      }
+    }
+  }, [splitType, isBulkCheckout, paymentMethod, onlinePaymentAvailable, mobileMoneyAvailable]);
 
   // Fetch Order Data to get Subtotal
   useEffect(() => {
@@ -636,6 +650,28 @@ export default function CheckoutPage() {
               </label>
             )}
 
+            {mobileMoneyAvailable && (
+              <label
+                className={`flex items-center p-3 border rounded-lg cursor-pointer transition-all duration-200
+                ${paymentMethod === 'mobile_money' ? 'border-primary bg-primary/5 shadow-sm shadow-primary/15' : 'border-border hover:border-primary/40'}
+              `}
+              >
+                <input
+                  type="radio"
+                  name="payment"
+                  value="mobile_money"
+                  checked={paymentMethod === 'mobile_money'}
+                  onChange={() => setPaymentMethod('mobile_money')}
+                  className="mr-3 h-5 w-5 accent-primary focus:ring-primary"
+                />
+                <div className="flex-1">
+                  <span className="font-semibold block text-foreground">Mobile Money</span>
+                  <span className="text-sm text-muted-foreground">MTN MoMo, Telecel Cash or AirtelTigo Money</span>
+                </div>
+                <span className="text-2xl">📱</span>
+              </label>
+            )}
+
             {/* WALLET PAYMENT OPTIONS */}
             {onlinePaymentAvailable && !walletLoading && (isBulkCheckout || splitType === "full_bill") && (walletAvailability.apple_pay_available || walletAvailability.google_pay_available) && (
               <div className="pt-2 border-t border-border">
@@ -687,7 +723,7 @@ export default function CheckoutPage() {
               </div>
             )}
 
-            {!onlinePaymentLoading && !onlinePaymentAvailable && (
+            {!onlinePaymentLoading && !anyOnlinePaymentAvailable && (
               <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-700">
                 Online payment is unavailable until this restaurant connects a payment provider. Please choose cash.
               </p>
@@ -726,7 +762,7 @@ export default function CheckoutPage() {
         </div>
 
         {/* Card or Cash Payment */}
-        {(paymentMethod === 'card' || paymentMethod === 'cash' || paymentMethod === 'payme') && (
+        {(paymentMethod === 'card' || paymentMethod === 'cash' || paymentMethod === 'payme' || paymentMethod === 'mobile_money') && (
           <CheckoutButton
             orderId={orderId}
             disabled={!canProceed}
@@ -735,7 +771,9 @@ export default function CheckoutPage() {
                 ? undefined
                 : paymentMethod === 'payme'
                   ? 'payme'
-                  : 'cash'
+                  : paymentMethod === 'mobile_money'
+                    ? 'paystack'
+                    : 'cash'
             }
             tipAmount={effectiveTipAmount}
             tipType={tipApplicable ? tipType : null}

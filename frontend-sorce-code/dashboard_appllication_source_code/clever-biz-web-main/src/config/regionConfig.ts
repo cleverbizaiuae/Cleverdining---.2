@@ -52,8 +52,8 @@ export const REGION_CONFIG: Record<RegionCode, RegionSettings> = {
     timezone: "Africa/Accra",
     phoneCode: "+233",
     countryLabel: "Ghana",
-    // Stripe card payments in GHS; mobile money is not integrated yet.
-    payments: ["stripe", "cash"],
+    // Stripe card payments in GHS; Paystack adds mobile money (MTN, Telecel, AirtelTigo).
+    payments: ["stripe", "paystack", "cash"],
     defaultPaymentProvider: "stripe",
     locale: "en-GH",
     flag: "🇬🇭",

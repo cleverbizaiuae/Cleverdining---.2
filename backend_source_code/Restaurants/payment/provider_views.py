@@ -198,13 +198,13 @@ class PaymentProviderConnectAPIView(APIView):
         elif credentials or gateway.has_credentials():
             try:
                 provider_client = get_provider(provider, gateway)
-                if provider in {"stripe", "checkout"}:
+                if provider in {"stripe", "checkout", "paystack"}:
                     provider_client.health_check()
                 else:
                     provider_client.validate_credentials()
                 gateway.connection_status = "connected"
                 gateway.last_validation_at = timezone.now()
-                gateway.last_health_check_at = timezone.now() if provider in {"stripe", "checkout"} else gateway.last_health_check_at
+                gateway.last_health_check_at = timezone.now() if provider in {"stripe", "checkout", "paystack"} else gateway.last_health_check_at
                 gateway.last_error = ""
             except Exception as exc:
                 gateway.connection_status = "error"

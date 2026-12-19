@@ -26,7 +26,7 @@ assert.equal(gh.currency, "GHS");
 assert.equal(gh.timezone, "Africa/Accra");
 assert.equal(gh.phoneCode, "+233");
 assert.equal(gh.countryLabel, "Ghana");
-assert.deepEqual(gh.payments, ["stripe", "cash"]);
+assert.deepEqual(gh.payments, ["stripe", "paystack", "cash"]);
 
 // Normalisation: aliases resolve, unknown values keep the old UAE default.
 assert.equal(normalizeRegionCode("Ireland"), "IE");

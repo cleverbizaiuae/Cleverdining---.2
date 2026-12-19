@@ -155,7 +155,9 @@ export default function CheckoutButton({
             ? "Confirm Pay by Cash"
             : provider === 'payme'
               ? "Continue to Bank"
-              : "Pay Now"}
+              : provider === 'paystack'
+                ? "Pay with Mobile Money"
+                : "Pay Now"}
       </button>
     </>
   );

@@ -1,20 +1,21 @@
 import { useEffect, useState } from "react";
 import { cachedGet } from "@/lib/requestCache";
-
-type ProviderAvailability = {
-  isAllowed?: boolean;
-  isConfigured?: boolean;
-  isActive?: boolean;
-};
+import {
+  hasActiveOnlineProvider,
+  hasMobileMoneyProvider,
+  type ProviderAvailability,
+} from "@/lib/paymentProviderAvailability";
 
 export const useOnlinePaymentAvailability = (restaurantId: string | number | null | undefined) => {
   const [available, setAvailable] = useState(false);
+  const [mobileMoneyAvailable, setMobileMoneyAvailable] = useState(false);
   const [loading, setLoading] = useState(Boolean(restaurantId));
 
   useEffect(() => {
     let cancelled = false;
     if (!restaurantId) {
       setAvailable(false);
+      setMobileMoneyAvailable(false);
       setLoading(false);
       return () => {
         cancelled = true;
@@ -30,14 +31,14 @@ export const useOnlinePaymentAvailability = (restaurantId: string | number | nul
       .then((response) => {
         if (cancelled) return;
         const providers = Array.isArray(response.data) ? response.data : [];
-        setAvailable(
-          providers.some(
-            (provider) => provider.isAllowed && provider.isConfigured && provider.isActive,
-          ),
-        );
+        setAvailable(hasActiveOnlineProvider(providers));
+        setMobileMoneyAvailable(hasMobileMoneyProvider(providers));
       })
       .catch(() => {
-        if (!cancelled) setAvailable(false);
+        if (!cancelled) {
+          setAvailable(false);
+          setMobileMoneyAvailable(false);
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -48,5 +49,5 @@ export const useOnlinePaymentAvailability = (restaurantId: string | number | nul
     };
   }, [restaurantId]);
 
-  return { available, loading };
+  return { available, mobileMoneyAvailable, loading };
 };

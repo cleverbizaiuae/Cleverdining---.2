@@ -255,7 +255,9 @@ const ScreenAdminRegister = () => {
                                                     ? "PayTabs"
                                                     : provider === "payme"
                                                         ? "Payme"
-                                                        : "Stripe"}
+                                                        : provider === "paystack"
+                                                            ? "Paystack"
+                                                            : "Stripe"}
                                         </option>
                                     ))}
                             </select>

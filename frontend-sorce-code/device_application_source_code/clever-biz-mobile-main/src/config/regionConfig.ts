@@ -45,7 +45,7 @@ const REGION_CONFIG: Record<RegionCode, RegionSettings> = {
     countryCode: "+233",
     countryAlpha2: "GH",
     defaultPaymentProvider: "stripe",
-    payments: ["stripe", "cash"],
+    payments: ["stripe", "paystack", "cash"],
   },
 };
 

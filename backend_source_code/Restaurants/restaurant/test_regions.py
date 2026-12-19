@@ -42,7 +42,7 @@ class RegionConfigTests(SimpleTestCase):
         self.assertEqual(config["country_code"], "+233")
         self.assertEqual(config["country_alpha2"], "GH")
         self.assertEqual(config["locale"], "en-GH")
-        self.assertEqual(config["payments"], ["stripe", "cash"])
+        self.assertEqual(config["payments"], ["stripe", "paystack", "cash"])
 
     def test_existing_regions_unchanged(self):
         uae = get_region_config("UAE")

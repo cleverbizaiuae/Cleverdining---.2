@@ -142,7 +142,12 @@ const SuccessPage = () => {
     const params = new URLSearchParams(window.location.search);
     const stripeSessionId = params.get("session_id");
     const checkoutSessionId = params.get("cko-session-id");
-    const transactionId = params.get("transaction_id") || params.get("payment_id");
+    const transactionId =
+      params.get("transaction_id") ||
+      params.get("payment_id") ||
+      // Paystack appends its own reference to the callback URL.
+      params.get("reference") ||
+      params.get("trxref");
     const orderId = params.get("order_id");
     const restaurantId = params.get("restaurant_id");
     return {
