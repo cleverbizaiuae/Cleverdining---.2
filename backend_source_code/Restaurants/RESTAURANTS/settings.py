@@ -30,11 +30,20 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.2/howto/deployment/checklist/
 
-# SECURITY WARNING: keep the secret key used in production secret!
-SECRET_KEY = env('SECRET_KEY', default='cleverbiz-local-fallback-7f3c1a9b2d6e4f8091a3c5e7b9d2f4a6c8e0b1d3')
-
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = env.bool('DEBUG', default=False)
+
+# SECURITY WARNING: keep the secret key used in production secret!
+# There is no committed fallback: a key that lives in a public repo is not a secret.
+# Local DEBUG runs get a throwaway per-process key; everything else must set SECRET_KEY.
+SECRET_KEY = env('SECRET_KEY', default='')
+if not SECRET_KEY:
+    if DEBUG:
+        from django.core.management.utils import get_random_secret_key
+        SECRET_KEY = get_random_secret_key()
+    else:
+        from django.core.exceptions import ImproperlyConfigured
+        raise ImproperlyConfigured("SECRET_KEY environment variable is required when DEBUG is off.")
 
 ALLOWED_HOSTS = ["*"]
 
@@ -557,18 +566,16 @@ if USE_SQLITE:
         }
     }
 else:
-    # HARDCODED EXTERNAL DATABASE CONNECTION (Public URL)
-    # Using 'prefer' to attempt SSL but allow fallback/negotiation
-    print("!!! USING HARDCODED EXTERNAL DATABASE CONFIG (SSL PREFER) !!!")
-    
+    # External PostgreSQL (Render). Connection details come from the environment;
+    # the password has no default and must be set as DATABASE_PASSWORD.
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.postgresql',
-            'NAME': 'cleverdining_db',
-            'USER': 'cleverdining_db_user',
-            'PASSWORD': env('DATABASE_PASSWORD', default='41ETCSVh25R43IG4vJrL0FHaFOcUoClV'),
-            'HOST': 'dpg-d4ivnueuk2gs73bh11i0-a.oregon-postgres.render.com',
-            'PORT': '5432',
+            'NAME': env('DATABASE_NAME', default='cleverdining_db'),
+            'USER': env('DATABASE_USER', default='cleverdining_db_user'),
+            'PASSWORD': env('DATABASE_PASSWORD'),
+            'HOST': env('DATABASE_HOST', default='dpg-d4ivnueuk2gs73bh11i0-a.oregon-postgres.render.com'),
+            'PORT': env('DATABASE_PORT', default='5432'),
             # Render's small Postgres plans have very limited connection slots.
             # Closing request connections by default prevents the app from
             # holding idle connections until the database refuses new work.

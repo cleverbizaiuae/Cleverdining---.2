@@ -10,7 +10,11 @@ import requests
 import json
 import re
 
-VAPI_API = "Bearer 5f378cd2-a42c-4107-95dc-8ef30d5a7b73"
+from django.conf import settings
+
+# Read from the environment (VAPI_API). Accept the key with or without the "Bearer " prefix.
+_vapi_key = (getattr(settings, "VAPI_API", "") or "").strip()
+VAPI_API = _vapi_key if _vapi_key.lower().startswith("bearer ") or not _vapi_key else f"Bearer {_vapi_key}"
 CREATE_ASSISTANT = "https://api.vapi.ai/assistant"
 CREATE_PHONE = "https://api.vapi.ai/phone-number"
 CREATE_TOOL = "https://api.vapi.ai/tool"

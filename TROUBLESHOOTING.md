@@ -62,7 +62,7 @@ LOG_LEVEL=DEBUG
 
 1. **Set Environment Variables**:
    - Go to Render Dashboard → Your Service → Environment
-   - Add all variables from `env.template`
+   - Add all variables from `.env.example`
    - **CRITICAL**: Must set `SECRET_KEY`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`
 
 2. **Run Migrations**:
@@ -150,7 +150,7 @@ pip install -r requirements.txt
 
 ### 2. Create .env File
 ```bash
-cp env.template .env
+cp .env.example .env
 # Edit .env with your values
 ```
 
@@ -281,5 +281,5 @@ If issues persist after following this guide:
 - `accounts/views.py` - Added HealthCheckView
 - `accounts/urls.py` - Added /health/ endpoint
 - `accounts/management/commands/test_database.py` - Database test command
-- `env.template` - Environment variables template
+- `.env.example` - Environment variables template
 
