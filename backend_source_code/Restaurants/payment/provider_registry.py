@@ -30,7 +30,7 @@ class ProviderMetadata:
     credentials: List[CredentialField] = field(default_factory=list)
 
 
-PAYMENT_PROVIDER_CODES = ["stripe", "checkout", "payme", "adyen", "worldpay", "sumup", "square"]
+PAYMENT_PROVIDER_CODES = ["stripe", "checkout", "payme", "paystack", "adyen", "worldpay", "sumup", "square"]
 
 
 def provider_choices(include_legacy: bool = True):
@@ -38,6 +38,7 @@ def provider_choices(include_legacy: bool = True):
         ("stripe", "Stripe"),
         ("checkout", "Checkout.com"),
         ("payme", "PayMe"),
+        ("paystack", "Paystack"),
         ("adyen", "Adyen"),
         ("worldpay", "Worldpay"),
         ("sumup", "SumUp"),
@@ -96,6 +97,21 @@ PROVIDER_METADATA: Dict[str, ProviderMetadata] = {
             CredentialField("api_key", "API Key", secret=True),
             CredentialField("secret", "Secret", secret=True, required=False),
             CredentialField("webhook_url", "Webhook URL", secret=False, required=False),
+        ],
+    ),
+    "paystack": ProviderMetadata(
+        code="paystack",
+        name="Paystack",
+        logo_url="",
+        description="Ghana mobile money (MTN MoMo, Telecel Cash, AirtelTigo Money) and cards via Paystack Checkout.",
+        documentation_url="https://paystack.com/docs/v2/gh/payments/channels/mobile-money",
+        supported_countries=["GH"],
+        supported_currencies=["GHS"],
+        supported_payment_methods=["mobile_money", "card"],
+        status_label="recommended",
+        credentials=[
+            CredentialField("public_key", "Public Key", secret=False, required=False, placeholder="pk_live_..."),
+            CredentialField("secret_key", "Secret Key", secret=True, placeholder="sk_live_..."),
         ],
     ),
     "adyen": ProviderMetadata(
@@ -293,6 +309,35 @@ class PayMeProvider(PaymentProvider):
     code = "payme"
 
 
+class PaystackProvider(PaymentProvider):
+    code = "paystack"
+
+    def health_check(self):
+        credentials = self.gateway.get_credentials() if self.gateway else {}
+        self.validate_credentials(credentials)
+        try:
+            import requests
+
+            response = requests.get(
+                "https://api.paystack.co/balance",
+                headers={"Authorization": f"Bearer {credentials.get('secret_key')}"},
+                timeout=12,
+            )
+            payload = response.json()
+        except Exception as exc:
+            raise ValidationError(f"Paystack health check failed: {str(exc)}")
+        if response.status_code != 200 or not payload.get("status"):
+            raise ValidationError(
+                f"Paystack health check failed: {payload.get('message') or f'HTTP {response.status_code}'}"
+            )
+        return {
+            "ok": True,
+            "provider": self.code,
+            "liveMode": str(credentials.get("secret_key", "")).startswith("sk_live_"),
+            "checkedAt": timezone.now().isoformat(),
+        }
+
+
 class AdyenProvider(PaymentProvider):
     code = "adyen"
 
@@ -313,6 +358,7 @@ PROVIDER_CLASSES = {
     "stripe": StripeProvider,
     "checkout": CheckoutProvider,
     "payme": PayMeProvider,
+    "paystack": PaystackProvider,
     "adyen": AdyenProvider,
     "worldpay": WorldpayProvider,
     "sumup": SumUpProvider,

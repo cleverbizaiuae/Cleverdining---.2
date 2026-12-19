@@ -9,6 +9,7 @@ export type GatewayProvider =
   | "checkout"
   | "paytabs"
   | "payme"
+  | "paystack"
   | "adyen"
   | "worldpay"
   | "sumup"
@@ -39,6 +40,7 @@ type GatewayRecord = {
   lastValidationAt?: string | null;
   lastError?: string;
   key_id?: string;
+  webhookUrl?: string;
 };
 
 type Props = {
@@ -68,6 +70,10 @@ const LEGACY_FIELDS: Record<string, CredentialField[]> = {
     { key: "api_key", label: "API Key", secret: true, required: true },
     { key: "secret", label: "Secret", secret: true, required: false },
     { key: "webhook_url", label: "Webhook URL", secret: false, required: false },
+  ],
+  paystack: [
+    { key: "public_key", label: "Public Key", secret: false, required: false, placeholder: "pk_live_..." },
+    { key: "secret_key", label: "Secret Key", secret: true, required: true, placeholder: "sk_live_..." },
   ],
   adyen: [
     { key: "merchant_account", label: "Merchant Account", secret: false, required: true },
@@ -103,6 +109,7 @@ const PROVIDER_NAMES: Record<string, string> = {
   checkout: "Checkout.com",
   paytabs: "PayTabs",
   payme: "PayMe",
+  paystack: "Paystack (Mobile Money)",
   adyen: "Adyen",
   worldpay: "Worldpay",
   sumup: "SumUp",
@@ -279,6 +286,13 @@ export default function PaymentGatewayModal({ open, onClose, provider, onSuccess
               <div className="rounded-xl bg-slate-50 border border-slate-100 p-3 text-xs text-slate-600">
                 Status: <span className="font-semibold text-slate-900">{record.connectionStatus}</span>
                 {record.lastValidationAt ? <span> · Last validation: {new Date(record.lastValidationAt).toLocaleString()}</span> : null}
+              </div>
+            )}
+
+            {record?.webhookUrl && (
+              <div className="rounded-xl bg-slate-50 border border-slate-100 p-3 text-xs text-slate-600">
+                Webhook URL (add this in your {providerName} dashboard):
+                <span className="mt-1 block break-all font-mono text-slate-900 select-all">{record.webhookUrl}</span>
               </div>
             )}
 

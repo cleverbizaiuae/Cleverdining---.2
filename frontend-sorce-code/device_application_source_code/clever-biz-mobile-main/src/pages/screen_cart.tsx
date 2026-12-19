@@ -1,5 +1,5 @@
 import { useNavigate } from "react-router-dom";
-import { AlertCircle, ArrowRight, Banknote, Clock3, Coffee, CreditCard, MapPin, Minus, Plus, ShoppingCart, Trash2, UtensilsCrossed, X, Zap } from "lucide-react";
+import { AlertCircle, ArrowRight, Banknote, Clock3, Coffee, CreditCard, MapPin, Minus, Plus, ShoppingCart, Smartphone, Trash2, UtensilsCrossed, X, Zap } from "lucide-react";
 import { useCart, type CartItem } from "../context/CartContext";
 import axiosInstance from "../lib/axios";
 import { API_BASE_URL } from "../lib/axios";
@@ -50,7 +50,11 @@ import { shouldShowReviewOrderModal } from "./cart-review";
 import { getCustomerErrorMessage } from "../lib/customerErrorMessage";
 import { useOnlinePaymentAvailability } from "../hooks/useOnlinePaymentAvailability";
 import { getPreparationTimeLabel } from "../utils/preparationTime";
-import { shouldStartCheckoutAfterOrder } from "./cart-payment";
+import {
+  checkoutProviderFor,
+  shouldStartCheckoutAfterOrder,
+  type OrderPaymentMethod,
+} from "./cart-payment";
 
 const DRINK_CATS = ["c2"];
 const COFFEE_CATS = ["c6"];
@@ -111,21 +115,28 @@ const ScreenCart = () => {
   const [, setUpsellLoading] = useState(false);
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [itemTimings, setItemTimings] = useState<Record<string, TimingValue>>({});
-  const [paymentMethod, setPaymentMethod] = useState<"cash" | "card">("card");
+  const [paymentMethod, setPaymentMethod] = useState<OrderPaymentMethod>("card");
   const [specialRequest, setSpecialRequest] = useState("");
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const cartShownSignatureRef = useRef("");
   const tableInfo = useMemo(() => getTableIdentity(), []);
   const brandConfig = useActiveBrandConfig();
   const payBeforeOrder = brandConfig.payBeforeOrder;
-  const { available: onlinePaymentAvailable, loading: onlinePaymentLoading } =
-    useOnlinePaymentAvailability(tableInfo.restaurantId);
+  const {
+    available: onlinePaymentAvailable,
+    mobileMoneyAvailable,
+    loading: onlinePaymentLoading,
+  } = useOnlinePaymentAvailability(tableInfo.restaurantId);
 
   useEffect(() => {
-    if (!onlinePaymentLoading && !onlinePaymentAvailable && paymentMethod === "card") {
+    if (onlinePaymentLoading) return;
+    if (
+      (paymentMethod === "card" && !onlinePaymentAvailable) ||
+      (paymentMethod === "mobile_money" && !mobileMoneyAvailable)
+    ) {
       setPaymentMethod("cash");
     }
-  }, [onlinePaymentAvailable, onlinePaymentLoading, paymentMethod]);
+  }, [onlinePaymentAvailable, mobileMoneyAvailable, onlinePaymentLoading, paymentMethod]);
 
   const getCategoryKey = (item: CartItem): string => {
     if (Number.isInteger(item.category) && item.category > 0) {
@@ -644,7 +655,7 @@ const ScreenCart = () => {
           try {
             const checkoutResponse = await axiosInstance.post(
               `/api/customer/create-checkout-session/${response.data.id}/?guest_token=${guestSessionToken}`,
-              { provider: "card" },
+              { provider: checkoutProviderFor(paymentMethod) },
               {
                 headers: {
                   "X-Guest-Session-Token": guestSessionToken,
@@ -1092,7 +1103,11 @@ const ScreenCart = () => {
                 <div className="shrink-0 space-y-1.5">
                   <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Payment Method</p>
                   <div className="flex gap-2">
-                    {([...(onlinePaymentAvailable ? ["card" as const] : []), "cash" as const]).map((method) => (
+                    {([
+                      ...(onlinePaymentAvailable ? ["card" as const] : []),
+                      ...(mobileMoneyAvailable ? ["mobile_money" as const] : []),
+                      "cash" as const,
+                    ]).map((method) => (
                       <button
                         key={method}
                         onClick={() => setPaymentMethod(method)}
@@ -1107,6 +1122,11 @@ const ScreenCart = () => {
                             <CreditCard className="w-4 h-4" strokeWidth={1.8} />
                             Card
                           </>
+                        ) : method === "mobile_money" ? (
+                          <>
+                            <Smartphone className="w-4 h-4" strokeWidth={1.8} />
+                            MoMo
+                          </>
                         ) : (
                           <>
                             <Banknote className="w-4 h-4" strokeWidth={1.8} />
@@ -1116,7 +1136,7 @@ const ScreenCart = () => {
                       </button>
                     ))}
                   </div>
-                  {!onlinePaymentLoading && !onlinePaymentAvailable && (
+                  {!onlinePaymentLoading && !onlinePaymentAvailable && !mobileMoneyAvailable && (
                     <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[10px] font-medium text-amber-700">
                       Online payment is unavailable until this restaurant connects a payment provider.
                     </p>
@@ -1146,11 +1166,11 @@ const ScreenCart = () => {
                 className="h-11 w-full rounded-xl bg-primary text-sm font-bold text-primary-text shadow-lg shadow-primary/20 transition-colors hover:bg-primary/90 disabled:opacity-70 sm:h-12 sm:text-base"
               >
                 {isSubmittingOrder
-                  ? payBeforeOrder && paymentMethod === "card"
+                  ? payBeforeOrder && paymentMethod !== "cash"
                     ? "Starting Secure Payment..."
                     : "Placing Order..."
-                  : payBeforeOrder && paymentMethod === "card"
-                  ? `Pay ${currencyCode} ${totalCost.toFixed(2)} · Card`
+                  : payBeforeOrder && paymentMethod !== "cash"
+                  ? `Pay ${currencyCode} ${totalCost.toFixed(2)} · ${paymentMethod === "mobile_money" ? "Mobile Money" : "Card"}`
                   : `Place Order · ${currencyCode} ${totalCost.toFixed(2)}`}
               </button>
               <button

@@ -24,6 +24,7 @@ assert.deepEqual(
 assert.equal(getRegionConfig("IE").timezone, "Europe/Dublin");
 assert.equal(getRegionConfig("GH").timezone, "Africa/Accra");
 assert.ok(!getRegionConfig("IE").payments.includes("payme"));
+assert.deepEqual(getRegionConfig("GH").payments, ["stripe", "paystack", "cash"]);
 
 assert.equal(normalizeRegionCode("ie"), "IE");
 assert.equal(normalizeRegionCode("Ghana"), "GH");

@@ -21,6 +21,8 @@ LEGACY_PROVIDER_ALIASES = {
     "pay tabs": "paytabs",
     "payme": "payme",
     "pay me": "payme",
+    "paystack": "paystack",
+    "pay stack": "paystack",
     "adyen": "adyen",
     "worldpay": "worldpay",
     "world pay": "worldpay",

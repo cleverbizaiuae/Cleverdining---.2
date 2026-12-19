@@ -154,6 +154,7 @@ const ScreenRestaurantOrderList = () => {
     if (provider === "checkout") return "Checkout.com";
     if (provider === "paytabs") return "PayTabs";
     if (provider === "payme") return "PayMe";
+    if (provider === "paystack") return "Paystack (Mobile Money)";
     if (provider === "adyen") return "Adyen";
     if (provider === "worldpay") return "Worldpay";
     if (provider === "sumup") return "SumUp";

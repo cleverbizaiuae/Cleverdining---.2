@@ -142,6 +142,7 @@ class PaymentGatewaySerializer(serializers.ModelSerializer):
                 "checkout": ("public_key", "secret_key"),
                 "paytabs": ("profile_id", "server_key"),
                 "payme": ("merchant_id", "api_key"),
+                "paystack": ("public_key", "secret_key"),
                 "adyen": ("merchant_account", "api_key"),
                 "worldpay": ("merchant_code", "service_key"),
                 "sumup": ("merchant_code", "api_key"),
