@@ -38,7 +38,15 @@ export default defineConfig({
 
         // NEVER cache index.html aggressively
         navigateFallback: "/index.html",
-        navigateFallbackDenylist: [/^\/api\//],
+        navigateFallbackDenylist: [
+          /^\/api\//,
+          /^\/owners\//,
+          /^\/message\//,
+          /^\/token\//,
+          /^\/adminapi\//,
+          /^\/profile\//,
+          /^\/assets\//,
+        ],
 
         // Runtime caching strategies
         runtimeCaching: [
@@ -89,6 +97,7 @@ export default defineConfig({
             handler: "CacheFirst",
             options: {
               cacheName: "static-assets",
+              cacheableResponse: { statuses: [0, 200] },
               expiration: {
                 maxEntries: 100,
                 maxAgeSeconds: 60 * 60 * 24 * 30, // 30 days

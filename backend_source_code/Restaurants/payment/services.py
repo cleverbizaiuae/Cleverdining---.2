@@ -74,8 +74,8 @@ def _mark_order_payment_progress(order, paid_amount):
         order.payment_status = 'paid'
         if order.status == 'awaiting_payment':
             order.status = 'pending'
-        elif order.status not in {'cancelled', 'completed'}:
-            order.status = 'delivered'
+        elif order.status == 'awaiting_cash':
+            order.status = 'served'
     elif paid > PAYMENT_EPSILON:
         order.payment_status = 'partially_paid'
         if order.status == 'awaiting_cash':
@@ -93,8 +93,8 @@ def settle_bulk_split_payment(payment):
     session = anchor.guest_session
     eligible_statuses = ['pending', 'preparing', 'served', 'delivered', 'completed', 'awaiting_cash']
     session_scope = Q(guest_session=session)
-    if session and session.created_at:
-        session_scope |= Q(device=anchor.device, created_time__gte=session.created_at)
+    if session and not session.is_private and session.created_at:
+        session_scope |= Q(device=anchor.device, created_time__gte=session.created_at, guest_session__is_private=False)
     orders = Order.objects.filter(
         session_scope,
         restaurant=anchor.restaurant,
@@ -126,8 +126,8 @@ def settle_bulk_split_payment(payment):
             order.payment_status = 'paid'
             if order.status == 'awaiting_payment':
                 order.status = 'pending'
-            elif order.status not in {'cancelled', 'completed'}:
-                order.status = 'delivered'
+            elif order.status == 'awaiting_cash':
+                order.status = 'served'
         else:
             order.amount_paid = min(order_total, _q_money(order_total * paid_ratio))
             order.payment_status = 'partially_paid' if order.amount_paid > PAYMENT_EPSILON else 'unpaid'
@@ -207,8 +207,15 @@ class PaymentService:
             session.is_active = False
             session.save(update_fields=['is_active'])
 
+        from customer.compat_views import resolve_visit_requests
+        resolve_visit_requests(session)
         Cart.objects.filter(guest_session=session).delete()
-        ChatMessage.objects.filter(device=order.device).delete()
+        messages = ChatMessage.objects.filter(device=order.device)
+        if session.is_private:
+            messages = messages.filter(guest_session=session)
+        else:
+            messages = messages.exclude(guest_session__is_private=True)
+        messages.delete()
 
         try:
             async_to_sync(channel_layer.group_send)(
@@ -285,28 +292,46 @@ class PaymentService:
                 f"Provider '{resolved_provider}' is not enabled for region {getattr(restaurant, 'region', 'UAE')}"
             )
 
+        def first_configured(queryset):
+            for candidate in queryset.order_by('-is_active', '-updated_at'):
+                if candidate.has_credentials():
+                    return candidate
+            return None
+
         gateway = None
         if resolved_provider:
-            gateway = PaymentGateway.objects.filter(
+            gateway = first_configured(PaymentGateway.objects.filter(
                 restaurant=restaurant,
                 provider=resolved_provider,
                 is_active=True,
                 is_enabled=True,
-            ).first()
+            ))
             if not gateway and not explicit_requested:
-                gateway = PaymentGateway.objects.filter(
+                gateway = first_configured(PaymentGateway.objects.filter(
                     restaurant=restaurant,
                     provider__in=list(allowed),
                     is_active=True,
                     is_enabled=True,
-                ).first()
+                ))
+                if not gateway:
+                    gateway = first_configured(PaymentGateway.objects.filter(
+                        restaurant=restaurant,
+                        provider__in=list(allowed),
+                        is_enabled=True,
+                    ))
         else:
-            gateway = PaymentGateway.objects.filter(
+            gateway = first_configured(PaymentGateway.objects.filter(
                 restaurant=restaurant,
                 provider__in=list(allowed),
                 is_active=True,
                 is_enabled=True,
-            ).first()
+            ))
+            if not gateway:
+                gateway = first_configured(PaymentGateway.objects.filter(
+                    restaurant=restaurant,
+                    provider__in=list(allowed),
+                    is_enabled=True,
+                ))
 
         # Legacy fallback for StripeDetails-backed setups.
         if not gateway and (not resolved_provider or resolved_provider == 'stripe'):
@@ -321,7 +346,7 @@ class PaymentService:
 
         if not gateway:
             raise ValidationError(
-                f"No active payment gateway found for provider: {resolved_provider or 'any'}"
+                f"No configured payment gateway found for provider: {resolved_provider or 'any'}"
             )
             
         adapter_class = PaymentService.ADAPTERS.get(gateway.provider)
@@ -530,7 +555,7 @@ class PaymentService:
         verification_result = verification_result or {}
 
         with transaction.atomic():
-            payment = Payment.objects.select_for_update().select_related(
+            payment = Payment.objects.select_for_update(of=('self',)).select_related(
                 'order', 'restaurant', 'device', 'bill'
             ).get(pk=payment.pk)
             was_completed = payment.status == 'completed'
@@ -575,8 +600,12 @@ class PaymentService:
                 main_order = payment.order
                 orders_to_update = [main_order]
                 if payment.created_by == 'guest_bulk' and main_order.guest_session:
+                    session = main_order.guest_session
+                    scope = Q(guest_session=session)
+                    if not session.is_private:
+                        scope |= Q(device=main_order.device, guest_session__is_private=False)
                     bulk_orders = Order.objects.filter(
-                        Q(guest_session=main_order.guest_session) | Q(device=main_order.device),
+                        scope,
                         restaurant=main_order.restaurant,
                         status__in=['awaiting_payment', 'pending', 'preparing', 'served', 'delivered', 'completed', 'awaiting_cash'],
                     ).exclude(id=main_order.id).exclude(payment_status='paid').order_by('created_time', 'id')

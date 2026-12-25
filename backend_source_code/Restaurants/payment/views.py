@@ -51,7 +51,7 @@ class PaymentGatewayViewSet(ModelViewSet):
         elif getattr(user, 'role', '') in ['manager']: # Staff/Chef usually shouldn't edit Gateways? User said "Manager Portal".
             # Allow manager to VIEW/EDIT gateways
             from accounts.models import ChefStaff
-            chef_staff = ChefStaff.objects.filter(user=user, action='accepted').first()
+            chef_staff = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
             if chef_staff:
                 return PaymentGateway.objects.filter(restaurant=chef_staff.restaurant)
         return PaymentGateway.objects.none()
@@ -63,7 +63,7 @@ class PaymentGatewayViewSet(ModelViewSet):
             restaurant = user.restaurants.first()
         elif getattr(user, 'role', '') in ['manager']:
             from accounts.models import ChefStaff
-            chef_staff = ChefStaff.objects.filter(user=user, action='accepted').first()
+            chef_staff = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
             if chef_staff:
                 restaurant = chef_staff.restaurant
         
@@ -91,7 +91,7 @@ class PaymentGatewayViewSet(ModelViewSet):
             restaurant = user.restaurants.first()
         elif getattr(user, 'role', '') in ['manager']:
              from accounts.models import ChefStaff
-             chef_staff = ChefStaff.objects.filter(user=user, action='accepted').first()
+             chef_staff = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
              if chef_staff:
                  restaurant = chef_staff.restaurant
 
@@ -200,8 +200,8 @@ class CreateBulkCheckoutSessionView(APIView):
         # Include all unpaid orders for the same current table/device to avoid missing orders
         # when session records rotate or split.
         session_scope = Q(guest_session=session)
-        if session.created_at:
-            session_scope |= Q(device=session.device, created_time__gte=session.created_at)
+        if not session.is_private and session.created_at:
+            session_scope |= Q(device=session.device, created_time__gte=session.created_at, guest_session__is_private=False)
         unpaid_orders = Order.objects.filter(
             session_scope,
             restaurant=session.device.restaurant,
@@ -445,10 +445,7 @@ class CreateCheckoutSessionView(APIView):
             return Response({'error': 'Invalid or expired session'}, status=status.HTTP_403_FORBIDDEN)
 
         try:
-            # 2. Strict Order Validation
-            # Ensure order belongs to the session's table (or session itself if strict-strict)
-            # For now, matching Table ID is the critical isolation requirement.
-            order = Order.objects.get(id=order_id, device=session.device)
+            order = Order.objects.get(id=order_id, device=session.device, guest_session=session)
         except Order.DoesNotExist:
             return Response({'error': 'Order not found or access denied'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -557,7 +554,7 @@ class SplitBillSummaryView(APIView):
             return Response({'error': 'Invalid or expired session'}, status=status.HTTP_403_FORBIDDEN)
 
         try:
-            order = Order.objects.get(id=order_id, device=session.device)
+            order = Order.objects.get(id=order_id, device=session.device, guest_session=session)
         except Order.DoesNotExist:
             return Response({'error': 'Order not found or access denied'}, status=status.HTTP_404_NOT_FOUND)
 

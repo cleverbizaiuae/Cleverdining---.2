@@ -6,6 +6,7 @@ from django.conf import settings
 import requests
 
 from restaurant.models import Restaurant
+from restaurant.catalog import catalog_restaurants
 from accounts.models import ChefStaff
 
 
@@ -26,7 +27,7 @@ class RestaurantSettingsView(APIView):
                 # Fallback: Check Restaurant model directly  
                 return Restaurant.objects.filter(owner=user).first()
             elif getattr(user, 'role', None) in ['manager', 'chef', 'staff']:
-                staff = ChefStaff.objects.filter(user=user, action='accepted').first()
+                staff = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if staff:
                     return staff.restaurant
         except Exception as e:
@@ -35,7 +36,7 @@ class RestaurantSettingsView(APIView):
     
     def get(self, request):
         try:
-            restaurant = self.get_restaurant(request.user)
+            restaurant = catalog_restaurants(request).first() if request.query_params.get("restaurant_id") else self.get_restaurant(request.user)
             if not restaurant:
                 return Response({
                     "id": None,
@@ -52,6 +53,9 @@ class RestaurantSettingsView(APIView):
                 "location": getattr(restaurant, 'location', '') or '',
                 "phone_number": getattr(restaurant, 'phone_number', '') or '',
                 "google_review_url": getattr(restaurant, 'google_review_url', None),
+                "has_bar": restaurant.has_bar,
+                "ordering_mode": restaurant.ordering_mode,
+                "service_stations": restaurant.service_stations,
             })
         except Exception as e:
             print(f"RestaurantSettingsView.get error: {e}")
@@ -116,7 +120,7 @@ class GenerateImageView(APIView):
             # Pollinations returns the image binary directly
             image_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}"
             
-            response = requests.get(image_url)
+            response = requests.get(image_url, timeout=12)
             response.raise_for_status()
             
             # Convert binary to base64
@@ -132,4 +136,3 @@ class GenerateImageView(APIView):
             return Response({"error": f"Generation Error: {str(e)}"}, status=500)
         except Exception as e:
             return Response({"error": str(e)}, status=500)
-

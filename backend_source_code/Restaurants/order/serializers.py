@@ -1,12 +1,17 @@
 from rest_framework import serializers
-from .models import Order, OrderItem, Cart, CartItem
+from .models import Order, OrderItem, Cart, CartItem, QrStationTicket
 from item.models import Item
+from category.models import Category
+from restaurant.models import Restaurant
+from restaurant.inventory_stock import snapshots_for
 from .schema_guard import ensure_order_notes_column
 from decimal import Decimal
 from django.db.models import Sum
+from django.db import transaction
+from rest_framework.exceptions import ValidationError
 
 class OrderItemSerializer(serializers.ModelSerializer):
-    item_name = serializers.CharField(source='item.item_name')
+    item_name = serializers.SerializerMethodField()
     image = serializers.SerializerMethodField()
     
     class Meta:
@@ -24,10 +29,14 @@ class OrderItemSerializer(serializers.ModelSerializer):
             return f"{base_url}{obj.item.image1.url}"
         return None
 
+    def get_item_name(self, obj):
+        return obj.item_name_snapshot or obj.item.item_name
+
 
 
 
 class OrderItemCreateSerializer(serializers.ModelSerializer):
+    quantity = serializers.IntegerField(min_value=1, max_value=100)
     class Meta:
         model = OrderItem
         fields = ['item', 'quantity']
@@ -36,20 +45,23 @@ class OrderItemCreateSerializer(serializers.ModelSerializer):
 
 
 class OrderCreateSerializerFixed(serializers.ModelSerializer):
-    order_items = OrderItemCreateSerializer(many=True)
-    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True)
-    special_request = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True)
+    order_items = OrderItemCreateSerializer(many=True, allow_empty=False, max_length=100)
+    notes = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=4000)
+    special_request = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, max_length=4000)
+    request_id = serializers.UUIDField(required=False, write_only=True)
 
     class Meta:
         model = Order
-        fields = ['device', 'restaurant', 'order_items', 'notes', 'special_request']
+        fields = ['device', 'restaurant', 'order_items', 'notes', 'special_request', 'request_id']
         extra_kwargs = {
             'device': {'read_only': True},
             'restaurant': {'read_only': True}
         }
 
+    @transaction.atomic
     def create(self, validated_data):
         order_items_data = validated_data.pop('order_items')
+        validated_data.pop('request_id', None)
         special_request = validated_data.pop('special_request', None)
         notes = validated_data.get('notes')
         if (notes is None or notes == '') and special_request:
@@ -59,17 +71,24 @@ class OrderCreateSerializerFixed(serializers.ModelSerializer):
         # before model insert is attempted.
         ensure_order_notes_column()
 
+        restaurant = Restaurant.objects.select_for_update().get(pk=validated_data['restaurant'].pk)
+        validated_data['restaurant'] = restaurant
         order = Order.objects.create(**validated_data)
-        total = 0
-        from rest_framework.exceptions import ValidationError
+        total = Decimal('0.00')
+        today = restaurant.service_date()
+        catalog = Item.objects.select_related('category').filter(restaurant=restaurant, pk__in=[
+            entry['item'].pk for entry in order_items_data
+        ]).in_bulk()
+        lines = []
+        snapshots = snapshots_for(restaurant, catalog) if order.guest_session_id else {}
 
         for item_data in order_items_data:
-            item = item_data['item']
+            item = catalog.get(item_data['item'].pk)
+            if not item:
+                raise ValidationError('Select menu items for this restaurant.')
             
             # STRICT AVAILABILITY CHECK
-            if not item.availability:
-                # Rollback - actually transaction.atomic is best, but here we just raise
-                order.delete() 
+            if not item.availability or item.sold_out_on == today:
                 raise ValidationError(f"Item '{item.item_name}' is currently unavailable.")
 
             quantity = item_data['quantity']
@@ -80,9 +99,17 @@ class OrderCreateSerializerFixed(serializers.ModelSerializer):
                 discount_amount = (item.price * item.discount_percentage) / 100
                 final_price = item.price - discount_amount
             
-            OrderItem.objects.create(order=order, item=item, quantity=quantity, price=final_price)
+            station = Item.Station.BAR if restaurant.has_bar and item.category.menu_section == Category.MenuSection.BAR else Item.Station.KITCHEN
+            final_price = final_price.quantize(Decimal('0.01'))
+            lines.append(OrderItem(order=order, item=item, quantity=quantity, price=final_price, station_id=station,
+                                   item_name_snapshot=item.item_name, recipe_snapshot=snapshots.get(item.pk)))
             total += final_price * quantity
-            
+
+        OrderItem.objects.bulk_create(lines)
+        if order.guest_session_id:
+            QrStationTicket.objects.bulk_create([
+                QrStationTicket(order=order, station_id=station) for station in sorted({line.station_id for line in lines})
+            ])
         order.total_price = total
         order.save()
         return order
@@ -129,6 +156,16 @@ class OrderDetailSerializer(serializers.ModelSerializer):
     bill_payment_status = serializers.SerializerMethodField()
     payment_progress = serializers.SerializerMethodField()
     isWalkIn = serializers.BooleanField(source='is_walk_in', read_only=True)
+    station_tickets = serializers.SerializerMethodField()
+
+    def get_station_tickets(self, obj):
+        if not obj.guest_session_id or not self.context.get('include_stations'):
+            return []
+        return [
+            {'id': ticket.pk, 'stationId': ticket.station_id, 'stationLabel': obj.restaurant.bar_label
+             if ticket.station_id == Item.Station.BAR else 'Kitchen', 'status': ticket.status, 'readyAt': ticket.ready_at}
+            for ticket in obj.station_tickets.all()
+        ]
 
     def get_special_request(self, obj):
         return obj.notes or ""
@@ -234,7 +271,7 @@ class OrderDetailSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Order
-        fields = ['id', 'order_items', 'status','payment_status','total_price', 'amount_paid', 'amountPaid', 'remaining_amount', 'remainingAmount', 'is_fully_paid', 'isFullyPaid', 'is_partially_paid', 'isPartiallyPaid', 'bill_payment_status', 'payment_progress', 'tip_amount', 'tip_type', 'notes', 'special_request', 'is_walk_in', 'isWalkIn', 'created_time', 'updated_time', 'device', 'restaurant','device_name', 'device_table_name', 'payments', 'restaurant_name', 'currency', 'google_review_url']
+        fields = ['id', 'order_items', 'station_tickets', 'status','payment_status','total_price', 'amount_paid', 'amountPaid', 'remaining_amount', 'remainingAmount', 'is_fully_paid', 'isFullyPaid', 'is_partially_paid', 'isPartiallyPaid', 'bill_payment_status', 'payment_progress', 'tip_amount', 'tip_type', 'notes', 'special_request', 'is_walk_in', 'isWalkIn', 'created_time', 'updated_time', 'device', 'restaurant','device_name', 'device_table_name', 'payments', 'restaurant_name', 'currency', 'google_review_url']
 
 class CartItemSerializer(serializers.ModelSerializer):
     item_name = serializers.CharField(source='item.item_name', read_only=True)

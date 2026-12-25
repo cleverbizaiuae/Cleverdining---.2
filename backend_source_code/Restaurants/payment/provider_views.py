@@ -68,7 +68,7 @@ def _restaurant_from_request(request, required=True):
             return restaurant
 
     if getattr(user, "role", "") == "manager":
-        staff_link = ChefStaff.objects.filter(user=user, action="accepted").first()
+        staff_link = ChefStaff.objects.filter(user=user).exclude(action="hold").first()
         if staff_link:
             return staff_link.restaurant
 

@@ -7,7 +7,8 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework_simplejwt.tokens import RefreshToken
-from .models import User
+from .models import ChefStaff, User
+from .permissions import IsSuperAdmin
 from restaurant.models import Restaurant
 from restaurant.region_config import resolve_region_defaults, get_region_config
 from django.db import transaction
@@ -25,6 +26,7 @@ class SimpleLoginView(APIView):
     - Cannot crash or return 500
     """
     permission_classes = [AllowAny]
+    require_super_admin = False
     
     def options(self, request, *args, **kwargs):
         """Handle CORS preflight requests - CORS middleware will add headers"""
@@ -88,6 +90,17 @@ class SimpleLoginView(APIView):
                 )
             
             logger.info(f"Password verified for: {email}")
+
+            if self.require_super_admin and not IsSuperAdmin.allows_user(user):
+                return Response(
+                    {"detail": "This account does not have Super Admin access."},
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            if user.role == 'bartender' and not ChefStaff.objects.filter(user=user, action='active', restaurant__has_bar=True).exists():
+                return Response({'detail': 'Bartender access is unavailable for this restaurant.'}, status=status.HTTP_403_FORBIDDEN)
+            if user.role == 'cashier' and not ChefStaff.objects.filter(user=user, action='active', restaurant__status='active').exists():
+                return Response({'detail': 'Cashier access is unavailable for this restaurant.'}, status=status.HTTP_403_FORBIDDEN)
             
             # Step 5: Generate JWT tokens (simple, no inheritance)
             try:
@@ -105,6 +118,9 @@ class SimpleLoginView(APIView):
             user_data = {
                 'id': user.id,
                 'username': user.username or '',
+                'first_name': user.first_name or '',
+                'last_name': user.last_name or '',
+                'display_name': user.get_full_name().strip() or user.username or '',
                 'email': user.email or '',
                 'role': user.role or 'customer',
                 'restaurants': [],
@@ -123,7 +139,7 @@ class SimpleLoginView(APIView):
             try:
                 if getattr(user, 'role', None) == 'owner':
                     user_data['owner_id'] = user.id
-                elif getattr(user, 'role', None) in ['chef', 'staff', 'manager']:
+                elif getattr(user, 'role', None) in ['chef', 'staff', 'manager', 'bartender', 'cashier']:
                     # Try to get owner from restaurant
                     staff_role = user.staff_roles.first()
                     if staff_role and staff_role.restaurant:
@@ -163,12 +179,12 @@ class SimpleLoginView(APIView):
                         }]
                 except Exception as rest_error:
                     logger.warning(f"Could not load restaurants: {str(rest_error)}")
-            elif getattr(user, 'role', None) in ['chef', 'staff', 'manager']:
+            elif getattr(user, 'role', None) in ['chef', 'staff', 'manager', 'bartender', 'cashier']:
                 try:
                     staff_role = (
                         user.staff_roles
                         .select_related('restaurant')
-                        .filter(action='accepted')
+                        .exclude(action='hold')
                         .first()
                     )
                     restaurant = staff_role.restaurant if staff_role else None
@@ -225,6 +241,10 @@ class SimpleLoginView(APIView):
                 },
                 status=status.HTTP_401_UNAUTHORIZED
             )
+
+
+class SuperAdminLoginView(SimpleLoginView):
+    require_super_admin = True
 
 
 class SimpleOwnerRegisterView(APIView):

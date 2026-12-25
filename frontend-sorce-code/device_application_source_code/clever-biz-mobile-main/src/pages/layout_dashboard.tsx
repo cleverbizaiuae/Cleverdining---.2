@@ -50,6 +50,7 @@ import axiosInstance from "@/lib/axios";
 import { getTableIdentity } from "@/lib/tableIdentity";
 import { getSessionCurrencyCode } from "../utils/regionSession";
 import { getEffectiveItemPrice } from "../utils/pricing";
+import { clearGuestSessionStorage } from "../lib/guestSessionStorage";
 
 function hexToRgba(hex: string, alpha: number): string {
   const cleaned = (hex || "").replace("#", "");
@@ -286,6 +287,38 @@ const MenuPageUpsellHost = ({ pendingDetail }: { pendingDetail: MenuItemAddedDet
       });
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let stopped = false;
+
+    const sendHeartbeat = async () => {
+      const sessionToken = localStorage.getItem("guest_session_token");
+      if (!sessionToken || document.visibilityState !== "visible") return;
+      try {
+        await axiosInstance.post("/api/customer/session/heartbeat/", {
+          session_token: sessionToken,
+        });
+      } catch (error: any) {
+        if (!stopped && error?.response?.status === 410) {
+          clearGuestSessionStorage();
+          window.location.assign("/");
+        }
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") void sendHeartbeat();
+    };
+
+    void sendHeartbeat();
+    const heartbeatInterval = window.setInterval(() => void sendHeartbeat(), 60_000);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      stopped = true;
+      window.clearInterval(heartbeatInterval);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, []);
 
@@ -1084,7 +1117,7 @@ const LayoutDashboard = () => {
           <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xl">
             <p className="text-sm font-bold text-slate-900">Request Queued 🕒</p>
             <p className="mt-0.5 text-xs text-slate-500">
-              Waiter is busy — your request will be sent once they are done attending others.
+              Waiter is busy, your request will be sent once they are done attending others.
             </p>
           </div>,
           { duration: 5000 },
@@ -1105,7 +1138,7 @@ const LayoutDashboard = () => {
           <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xl">
             <p className="text-sm font-bold text-slate-900">No worries, we've got you! 😊</p>
             <p className="mt-0.5 text-xs text-slate-500">
-              We've already alerted the waiter — please relax, they'll be with you as soon as possible!
+              We've already alerted the waiter, please relax, they'll be with you as soon as possible!
             </p>
           </div>,
           { duration: 5000 },
@@ -1118,6 +1151,14 @@ const LayoutDashboard = () => {
       setIsRequestingAssistance(false);
     }
   };
+
+  useEffect(() => {
+    const request = new URLSearchParams(location.search);
+    if (request.get("call") !== "1") return;
+    setAssistanceOpen(true);
+    request.delete("call");
+    navigate({ pathname: location.pathname, search: request.toString() }, { replace: true });
+  }, [location.pathname, location.search, navigate]);
 
   // Listen for custom event from BottomNav to trigger assistance
   useEffect(() => {
@@ -1139,13 +1180,13 @@ const LayoutDashboard = () => {
       />
       {!isSubRoute && <MenuUpsellPrimer items={filteredItems} />}
       <div
-        className="flex min-h-screen justify-center overflow-hidden bg-slate-100 text-foreground"
+        className="customer-app-viewport flex min-h-[100dvh] justify-center overflow-x-hidden bg-slate-100 text-foreground"
         style={{ ["--primary" as string]: brandPrimaryHsl } as React.CSSProperties}
       >
-        <div className="relative flex h-[100dvh] min-h-screen w-full max-w-[430px] flex-col overflow-hidden bg-background text-foreground shadow-2xl">
+        <div className="customer-app-shell relative flex min-h-[100dvh] w-full max-w-[430px] flex-col overflow-x-hidden bg-background text-foreground shadow-2xl">
 
         {/* Main Content Area */}
-        <div className="flex-1 overflow-y-auto pb-[calc(60px+env(safe-area-inset-bottom))] relative">
+        <div className="customer-app-scroll relative flex-1 pb-[calc(60px+env(safe-area-inset-bottom))]">
           {!isSubRoute ? (
             <div className="flex flex-col min-h-full">
               <header className="sticky top-0 z-40 border-b border-border/40 bg-background/80 backdrop-blur-md">
@@ -1324,7 +1365,7 @@ const LayoutDashboard = () => {
               </header>
 
               {/* Main Content (Menu Feed) */}
-              <main className="px-4 py-4 flex flex-col gap-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
+              <main className="customer-menu-scroll px-4 py-4 flex flex-col gap-4 flex-1 min-h-0">
                 {!categoriesLoaded || !itemsLoaded ? (
                   <div className="flex flex-col items-center justify-center py-20 text-muted-foreground">
                     <Loader2 className="h-6 w-6 animate-spin text-primary" strokeWidth={1.8} />

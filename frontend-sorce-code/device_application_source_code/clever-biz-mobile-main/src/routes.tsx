@@ -1,28 +1,24 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
-import { Route, Routes, useSearchParams, useNavigate, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes, useSearchParams, useNavigate, useLocation } from "react-router-dom";
 
+import { readQrTableLink } from "./lib/qrTableLink";
+import { QrGuestGate } from "./components/QrGuestGate";
 import { PrivateRouteGuard } from "./components/route-guard";
 import ScreenSplash from "./pages/screen_splash";
 import { ActiveBrandProvider, FONT_PRESETS, getBrandSplashSessionKey, hexToHsl, useBrandConfig } from "./lib/useBrandConfig";
 import { loadDashboardRuntime, loadHomeScreen } from "./lib/dashboardPreload";
-
-const CHUNK_RELOAD_KEY = "cb_chunk_reload_attempted";
+import { markAppReady, recoverFromStaleChunk } from "./lib/pwaRecovery";
 
 function lazyWithRecovery<T extends ComponentType>(loader: () => Promise<{ default: T }>) {
   return lazy(async () => {
     try {
       const module = await loader();
-      sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+      markAppReady();
       return module;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const isChunkFailure = /dynamically imported module|module script|ChunkLoadError|Loading chunk/i.test(message);
-      if (isChunkFailure && !sessionStorage.getItem(CHUNK_RELOAD_KEY)) {
-        sessionStorage.setItem(CHUNK_RELOAD_KEY, "1");
-        window.location.reload();
+      if (await recoverFromStaleChunk(error)) {
         return new Promise<never>(() => undefined);
       }
-      sessionStorage.removeItem(CHUNK_RELOAD_KEY);
       throw error;
     }
   });
@@ -118,10 +114,43 @@ function BrandWrapper({
     const root = document.documentElement;
     root.style.setProperty("--primary", primaryHsl);
     root.style.setProperty("--brand-primary", brand.primaryColor || "#0055FE");
+    const themedProperties = [
+      "--color-background",
+      "--color-card",
+      "--color-foreground",
+      "--color-secondary",
+      "--color-secondary-foreground",
+      "--color-muted",
+      "--color-muted-foreground",
+      "--color-border",
+      "--color-accent",
+    ];
     if (hasBranding) {
       root.style.setProperty("--font-sans", fontFamily);
       root.style.setProperty("--brand-font-family", fontFamily);
       root.style.setProperty("font-family", fontFamily);
+      if (brand.themePreset === "luxury_dark") {
+        root.style.setProperty("--color-background", "#0f172a");
+        root.style.setProperty("--color-card", "#1e293b");
+        root.style.setProperty("--color-foreground", "#f8fafc");
+        root.style.setProperty("--color-secondary", brand.secondaryColor || "#334155");
+        root.style.setProperty("--color-secondary-foreground", "#f8fafc");
+        root.style.setProperty("--color-muted", "#334155");
+        root.style.setProperty("--color-muted-foreground", "#cbd5e1");
+        root.style.setProperty("--color-border", "#475569");
+      } else if (brand.themePreset === "warm_casual") {
+        root.style.setProperty("--color-background", "#fff7ed");
+        root.style.setProperty("--color-card", "#fffaf2");
+        root.style.setProperty("--color-foreground", "#431407");
+        root.style.setProperty("--color-secondary", brand.secondaryColor || "#ffedd5");
+        root.style.setProperty("--color-secondary-foreground", "#7c2d12");
+        root.style.setProperty("--color-muted", "#fed7aa");
+        root.style.setProperty("--color-muted-foreground", "#9a3412");
+        root.style.setProperty("--color-border", "#fdba74");
+      }
+      if (brand.accentColor) {
+        root.style.setProperty("--color-accent", brand.accentColor);
+      }
     } else {
       root.style.removeProperty("--font-sans");
       root.style.removeProperty("--brand-font-family");
@@ -134,8 +163,9 @@ function BrandWrapper({
       root.style.removeProperty("--font-sans");
       root.style.removeProperty("--brand-font-family");
       root.style.removeProperty("font-family");
+      themedProperties.forEach((property) => root.style.removeProperty(property));
     };
-  }, [brand.primaryColor, fontFamily, hasBranding, primaryHsl]);
+  }, [brand.accentColor, brand.primaryColor, brand.secondaryColor, brand.themePreset, fontFamily, hasBranding, primaryHsl]);
 
   return <ActiveBrandProvider brand={brand}>{children}</ActiveBrandProvider>;
 }
@@ -145,7 +175,7 @@ function App() {
   const navigate = useNavigate();
   const location = useLocation();
   const restaurantId = useMemo(
-    () => searchParams.get("restaurant_id") || resolveStoredRestaurantId(),
+    () => searchParams.get("restaurant_id") || searchParams.get("restaurantId") || resolveStoredRestaurantId(),
     [searchParams, location.pathname],
   );
 
@@ -155,28 +185,11 @@ function App() {
       return;
     }
 
-    // Fix: QR Code uses 'id' and 'table', not just 'table_id' and 'table_name'
-    const tableIdParam = searchParams.get("table_id") || searchParams.get("id");
-    const tableNameParam = searchParams.get("table_name") || searchParams.get("table");
-    const restaurantIdParam = searchParams.get("restaurant_id");
-    const storedUserInfo = localStorage.getItem("userInfo");
-    const storedGuestToken = localStorage.getItem("guest_session_token");
-
-    if (tableIdParam && restaurantIdParam) {
-      // Case 1: URL params present - redirect to real login flow (TableLanding)
-      // PRIORITY: This must happen even if logged in, to ensure Guest Token is generated for the new table.
-      const encodedName = encodeURIComponent(tableNameParam || "Table");
-      window.location.href = `/login?id=${encodeURIComponent(tableIdParam)}&table=${encodedName}&restaurant_id=${encodeURIComponent(restaurantIdParam)}`;
-      return;
-
-    } else if (storedUserInfo || storedGuestToken) {
-      // Case 2: Session already exists (and no new table scan) - keep the guest in the app.
+    if (readQrTableLink(searchParams)) return;
+    if (localStorage.getItem("guest_session_token") || localStorage.getItem("userInfo")) {
       navigate("/dashboard", { replace: true });
-
     } else {
-      // Case 3: No params and no session - Redirect to Scan Table
-      // We are at root "/", so just redirect.
-      navigate("/scan-table");
+      navigate("/scan-table", { replace: true });
     }
   }, [searchParams, navigate, location.pathname]);
 
@@ -184,13 +197,19 @@ function App() {
     <Suspense fallback={<RouteLoader />}>
       <BrandWrapper restaurantId={restaurantId}>
         <Routes>
-      <Route path="/" element={<div className="flex items-center justify-center h-screen">Loading...</div>} />
+      <Route path="/" element={readQrTableLink(searchParams) ? <TableLanding /> : <RouteLoader />} />
+      <Route path="/cart" element={<Navigate to="/dashboard/cart" replace />} />
+      <Route path="/orders" element={<Navigate to="/dashboard/orders" replace />} />
+      <Route path="/chat" element={<Navigate to="/dashboard/message" replace />} />
+      <Route path="/call" element={<Navigate to="/dashboard?call=1" replace />} />
       <Route path="/scan-table" element={<ScreenScanTable />} />
       <Route path="/login" element={<TableLanding />} /> {/* Added for QR Code compatibility */}
       <Route path="/t/:restaurantId/:tableToken" element={<TableLanding />} />
       <Route element={
         <PrivateRouteGuard>
-          <DashboardExperience key={String(restaurantId || "default")} restaurantId={restaurantId} />
+          <QrGuestGate key={String(restaurantId || "default")}>
+            <DashboardExperience restaurantId={restaurantId} />
+          </QrGuestGate>
         </PrivateRouteGuard>
       }>
         <Route path="/splash" element={<ScreenHome />} />
@@ -200,12 +219,12 @@ function App() {
         <Route path="cart" element={<ScreenCart />} />
         <Route path="orders" element={<ScreenOrders />} />
         <Route path="checkout" element={<CheckoutPage />} />
-        <Route path="success" element={<SuccessPage />} />
-        <Route path="cancel" element={<CancelPage />} />
         </Route>
       </Route>
 
       <Route path="/table/:uuid" element={<TableEntry />} />
+      <Route path="/dashboard/success" element={<SuccessPage />} />
+      <Route path="/dashboard/cancel" element={<CancelPage />} />
       <Route path="/thankyou" element={<SuccessPage />} />
       <Route path="*" element={<NotFoundPage />} />
         </Routes>

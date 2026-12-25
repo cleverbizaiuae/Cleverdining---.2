@@ -18,6 +18,7 @@ class CategorySerializer(serializers.ModelSerializer):
             'icon_image',
             'category_type',
             'display_order',
+            'menu_section',
         ]
         read_only_fields = ['slug', 'level', 'display_order']
 

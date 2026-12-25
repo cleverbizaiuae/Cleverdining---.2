@@ -44,7 +44,7 @@ export default function ScreenSuperAdminCrm() {
   const { data: customers = [], isLoading, error } = useQuery<Customer[]>({
     queryKey: ["superadmin-crm-customers"],
     queryFn: async () => {
-      const response = await cachedGet("/api/crm/customers", {}, { ttlMs: 55_000 });
+      const response = await cachedGet("/api/super/crm/customers", {}, { ttlMs: 55_000 });
       return Array.isArray(response.data) ? response.data : response.data?.customers || response.data?.data || [];
     },
     refetchInterval: 60_000,

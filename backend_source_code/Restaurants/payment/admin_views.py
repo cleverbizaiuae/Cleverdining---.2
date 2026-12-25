@@ -120,7 +120,7 @@ class PaymentAdminViewSet(ModelViewSet):
             # 2. Staff/Manager check
             if getattr(user, 'role', '') in ['manager', 'staff', 'chef']:
                 from accounts.models import ChefStaff
-                chef_staff = ChefStaff.objects.filter(user=user, action='accepted').first()
+                chef_staff = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if chef_staff:
                     return [chef_staff.restaurant_id]
                 if hasattr(user, 'staff_profile') and user.staff_profile:

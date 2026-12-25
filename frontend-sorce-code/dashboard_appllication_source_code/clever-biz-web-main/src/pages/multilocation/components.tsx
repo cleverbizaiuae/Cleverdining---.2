@@ -93,7 +93,9 @@ export function VerticalRevenueChart({ rows }: { rows: LocationAggregate[] }) {
   );
 }
 
-export function HorizontalRevenueChart({ rows }: { rows: LocationAggregate[] }) {
+type RevenueChartRow = Pick<LocationAggregate, "location_id" | "location_name" | "revenue" | "orders">;
+
+export function HorizontalRevenueChart({ rows, currency = "AED" }: { rows: RevenueChartRow[]; currency?: string }) {
   const peak = Math.max(...rows.map((row) => row.revenue), 1);
   return (
     <div className="space-y-3">
@@ -101,7 +103,7 @@ export function HorizontalRevenueChart({ rows }: { rows: LocationAggregate[] }) 
         <div key={row.location_id}>
           <div className="flex items-center justify-between text-xs text-slate-600 mb-1">
             <span>{row.location_name}</span>
-            <span>{formatCurrency(row.revenue)} · {row.orders} orders</span>
+            <span>{currency} {row.revenue.toLocaleString("en-US", { maximumFractionDigits: 2 })} · {row.orders} orders</span>
           </div>
           <div className="h-3 bg-slate-100 rounded-full overflow-hidden">
             <div className="h-full bg-slate-900 rounded-full" style={{ width: `${Math.max(6, (row.revenue / peak) * 100)}%` }} />
@@ -112,7 +114,7 @@ export function HorizontalRevenueChart({ rows }: { rows: LocationAggregate[] }) 
   );
 }
 
-export function GroupedBars({ rows }: { rows: LocationAggregate[] }) {
+export function GroupedBars({ rows }: { rows: RevenueChartRow[] }) {
   const maxRevenue = Math.max(...rows.map((row) => row.revenue), 1);
   const maxOrders = Math.max(...rows.map((row) => row.orders), 1);
   return (

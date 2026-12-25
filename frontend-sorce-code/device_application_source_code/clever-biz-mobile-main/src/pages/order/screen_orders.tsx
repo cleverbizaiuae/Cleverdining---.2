@@ -46,6 +46,7 @@ type BackendOrderItem = {
 
 type BackendOrder = {
   id: number;
+  station_tickets?: Order["stationTickets"];
   order_items?: BackendOrderItem[];
   items?: BackendOrderItem[];
   total_price?: number | string;
@@ -174,6 +175,7 @@ const mapBackendOrder = (backendOrder: BackendOrder): Order => {
   return {
     id: `local-${backendOrder.id}`,
     backendId: String(backendOrder.id),
+    stationTickets: backendOrder.station_tickets,
     items,
     total,
     total_price: total,
@@ -493,6 +495,14 @@ const ScreenOrders = () => {
       window.clearInterval(poll);
     };
   }, [fetchBackendOrders, pollOrderStatus]);
+
+  useEffect(() => {
+    const handleOrderStatusUpdate = () => {
+      void fetchBackendOrders();
+    };
+    window.addEventListener("order-status-update", handleOrderStatusUpdate);
+    return () => window.removeEventListener("order-status-update", handleOrderStatusUpdate);
+  }, [fetchBackendOrders]);
 
   useEffect(() => {
     if (!orders.some((order) => order.shouldRemove)) return;
@@ -1057,7 +1067,7 @@ const ScreenOrders = () => {
         <div className="flex shrink-0 items-center gap-2.5 border-t border-blue-100 bg-blue-50 px-4 pt-3 pb-3">
           <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#0055FE]" />
           <p className="text-xs font-semibold text-[#0055FE]">
-            Staff is on their way to collect your cash — please stay seated
+            Staff is on their way to collect your cash, please stay seated
           </p>
         </div>
       )}
@@ -1245,14 +1255,14 @@ const ScreenOrders = () => {
                           className="w-full flex items-center justify-center gap-1.5 py-1 text-slate-400 hover:text-slate-600 text-xs transition-colors"
                         >
                           <Gift className="w-3 h-3" />
-                          Play Chwazi — decide who pays
+                          Play Chwazi, decide who pays
                         </button>
                       )}
                     </div>
 
                     <div className="space-y-2.5">
                       <p className={SECTION_LABEL_CLASS}>Tip</p>
-                      <div className="grid grid-cols-4 gap-1.5">
+                      <div className="grid grid-cols-2 min-[390px]:grid-cols-4 gap-1.5">
                         {[
                           { id: "none", label: "None" },
                           { id: "10", label: "10%" },
@@ -1262,15 +1272,18 @@ const ScreenOrders = () => {
                           <button
                             key={tip.id}
                             onClick={() => setTipType(tip.id as TipOption)}
-                            className={`py-2 rounded-xl text-xs font-bold border-2 ${
+                            className={`min-w-0 min-h-12 px-1 py-2 rounded-xl text-xs font-bold border-2 flex flex-col items-center justify-center leading-tight ${
                               tipType === tip.id
                                 ? "border-primary bg-primary text-white shadow-sm shadow-primary/20"
                                 : "border-slate-200 bg-white text-slate-500"
                             }`}
                           >
-                            {tip.id === "none"
-                              ? "None"
-                              : `${tip.label} (${fmt((subtotal * Number(tip.id)) / 100)})`}
+                            <span>{tip.id === "none" ? "None" : tip.label}</span>
+                            {tip.id !== "none" && (
+                              <span className="mt-0.5 text-[9px] font-semibold opacity-85 break-all">
+                                {fmt((subtotal * Number(tip.id)) / 100)}
+                              </span>
+                            )}
                           </button>
                         ))}
                       </div>

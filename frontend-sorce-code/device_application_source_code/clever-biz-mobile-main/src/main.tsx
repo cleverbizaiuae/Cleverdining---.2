@@ -3,17 +3,38 @@ import App from "./routes.tsx";
 import { BrowserRouter } from "react-router-dom";
 import "./main.css";
 import { Toaster } from "react-hot-toast";
+import { registerSW } from "virtual:pwa-register";
 import { initSentry } from "./monitoring/sentry.ts";
 import { preloadCachedBrandAssets } from "./lib/useBrandConfig.ts";
 
-// VitePWA handles activation. Check for updates in the background without
-// clearing immutable caches or forcing a visible cold-start reload.
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.ready.then((registration) => {
-    setInterval(() => {
-      if (navigator.onLine) registration.update();
-    }, 15 * 60 * 1000);
-  });
+const PWA_UPDATE_INTERVAL_MS = 15 * 60 * 1000;
+let serviceWorkerRegistration: ServiceWorkerRegistration | undefined;
+
+const checkForPwaUpdate = () => {
+  if (
+    !serviceWorkerRegistration ||
+    !navigator.onLine ||
+    document.visibilityState === "hidden"
+  ) {
+    return;
+  }
+
+  void serviceWorkerRegistration.update().catch(() => undefined);
+};
+
+registerSW({
+  immediate: true,
+  onRegisteredSW(_swUrl, registration) {
+    serviceWorkerRegistration = registration;
+    checkForPwaUpdate();
+  },
+});
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("online", checkForPwaUpdate);
+  window.addEventListener("pageshow", checkForPwaUpdate);
+  document.addEventListener("visibilitychange", checkForPwaUpdate);
+  window.setInterval(checkForPwaUpdate, PWA_UPDATE_INTERVAL_MS);
 }
 
 // --- PWA App Badge (for installed PWA icon) ---
@@ -50,9 +71,4 @@ if (typeof window.requestIdleCallback === "function") {
   window.requestIdleCallback(runAfterStartup, { timeout: 2000 });
 } else {
   globalThis.setTimeout(runAfterStartup, 0);
-}
-
-// Signal to recovery UI that app has mounted successfully
-if (typeof (window as any).__cancelAppRecovery === 'function') {
-  (window as any).__cancelAppRecovery();
 }

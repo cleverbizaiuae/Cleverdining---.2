@@ -8,6 +8,7 @@ import React, {
 import { captureWebSocketFailure } from "../monitoring/sentry";
 import { getTableIdentity, removeLocalStorageSynced, setLocalStorageSynced } from "../lib/tableIdentity";
 import { clearGuestSessionStorage } from "../lib/guestSessionStorage";
+import toast from "react-hot-toast";
 
 type WebSocketContextType = {
   ws: WebSocket | null;
@@ -53,6 +54,7 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({
     return localStorage.getItem("newMessage") === "true";
   });
   const reconnectTimeout = React.useRef<NodeJS.Timeout | null>(null);
+  const lastOrderStatusAlertRef = React.useRef("");
   const reconnectDelay = React.useRef<number>(3000); // Start at 3s, exponential backoff
   const reconnectAttempts = React.useRef<number>(0);
   const pendingMessagesRef = React.useRef<Array<{ message: string; type: string }>>([]);
@@ -251,6 +253,30 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({
           console.log("Session Ended via WebSocket");
           clearGuestSessionStorage();
           window.location.href = "/login";
+          return;
+        }
+
+        if (data.type === "order_status_update") {
+          const eventSessionId = firstString(data.session_id, data.guest_session_id);
+          const eventDeviceId = firstString(data.table_id, data.device_id);
+          if (
+            (eventSessionId && session_id && eventSessionId !== String(session_id)) ||
+            (eventDeviceId && device_id && eventDeviceId !== String(device_id))
+          ) {
+            return;
+          }
+
+          window.dispatchEvent(new CustomEvent("order-status-update", { detail: data }));
+          const nextStatus = String(data.status || "").toLowerCase();
+          if (nextStatus === "cancelled" || nextStatus === "canceled") {
+            const alertKey = `${data.order_id || "order"}:cancelled`;
+            if (lastOrderStatusAlertRef.current !== alertKey) {
+              lastOrderStatusAlertRef.current = alertKey;
+              toast.error(`Order #${data.order_id || ""} was cancelled by the restaurant.`.replace("# was", "was"), {
+                duration: 6000,
+              });
+            }
+          }
           return;
         }
 

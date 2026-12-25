@@ -17,7 +17,7 @@ import {
 } from "@/lib/useBrandConfig";
 import { cachedGet } from "@/lib/requestCache";
 import axiosInstance from "@/lib/axios";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { clearGuestSessionStorage } from "@/lib/guestSessionStorage";
 
 const firstNonEmpty = (...values: unknown[]) => {
@@ -485,6 +485,9 @@ const SuccessPage = () => {
         </div>
 
         <footer className="w-full shrink-0 pb-[max(1rem,env(safe-area-inset-bottom))]">
+          <Link to="/scan-table" className="mb-3 block text-center text-xs text-white/80 underline">
+            Scan QR code to start a new session
+          </Link>
           <a
             href="https://cleverbiz.ai"
             target="_blank"

@@ -69,7 +69,7 @@ export const getTableIdentity = (): TableIdentity => {
   const guestSessionToken = firstString(localStorage.getItem("guest_session_token"));
 
   const tableName = explicitTableName || (deviceId ? `Table ${extractNumber(deviceId)}` : TABLE_NAME);
-  const tableNumber = extractNumber(tableName || deviceId, TABLE_NUMBER);
+  const tableNumber = extractNumber(firstString(restaurant.table_number, parsed?.table_number, tableName, deviceId), TABLE_NUMBER);
   const storageId = String(tableNumber);
   const sessionIdentity = guestSessionId || guestSessionToken;
   const storageScope = sessionIdentity

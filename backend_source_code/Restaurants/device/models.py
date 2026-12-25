@@ -13,8 +13,9 @@ from datetime import timedelta
 
 class Device(models.Model):
     table_name = models.CharField(max_length=50)
-    region = models.CharField(max_length=50, default='Primary', blank=True)
+    region = models.CharField(max_length=50, default='', blank=True)
     table_number = models.CharField(max_length=20, null=True, blank=True)  # New field for table identifier
+    capacity = models.PositiveSmallIntegerField(default=4)
     uuid = models.UUIDField(default=uuid_lib.uuid4, editable=False, unique=True)
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='devices')
     restaurant = models.ForeignKey(Restaurant, on_delete=models.CASCADE, related_name='devices')
@@ -83,6 +84,8 @@ class GuestSession(models.Model):
     device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name='guest_sessions')
     session_token = models.CharField(max_length=255, unique=True)
     is_active = models.BooleanField(default=True)
+    is_private = models.BooleanField(default=False)
+    contact = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(null=True, blank=True)
     last_seen_at = models.DateTimeField(auto_now=True)
@@ -121,6 +124,7 @@ class Reservation(models.Model):
     raw_customer_text = models.TextField(null=True, blank=True)
     ai_confidence = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     missing_fields = models.TextField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=128, unique=True, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

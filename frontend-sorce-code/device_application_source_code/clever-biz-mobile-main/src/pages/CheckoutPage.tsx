@@ -524,13 +524,13 @@ export default function CheckoutPage() {
             </p>
           )}
 
-          <div className="flex gap-2 mb-2">
+          <div className="grid grid-cols-2 min-[390px]:grid-cols-4 gap-2 mb-2">
             {[5, 10, 15].map((pct) => (
               <button
                 key={pct}
                 onClick={() => handlePresetTip(pct)}
                 disabled={!tipApplicable && !isBulkCheckout}
-                className={`flex-1 py-2 rounded-lg text-sm font-bold transition-all duration-200 border
+                className={`min-w-0 py-2 rounded-lg text-sm font-bold transition-all duration-200 border
                           ${tipType === 'percentage' && tipValue === pct
                     ? 'bg-primary text-white border-primary shadow-md shadow-primary/20 transform scale-105'
                     : 'bg-secondary text-secondary-foreground border-border hover:border-primary/40'
@@ -542,7 +542,7 @@ export default function CheckoutPage() {
             <button
               onClick={() => { setTipType('custom_amount'); setTipValue(''); setCustomInput(''); setTipAmount(0); }}
               disabled={!tipApplicable && !isBulkCheckout}
-              className={`flex-1 py-2 rounded-lg text-sm font-bold transition-all duration-200 border
+              className={`min-w-0 py-2 rounded-lg text-sm font-bold transition-all duration-200 border
                       ${(tipType === 'custom_amount' || tipType === 'custom_percentage')
                   ? 'bg-primary text-white border-primary shadow-md shadow-primary/20'
                   : 'bg-secondary text-secondary-foreground border-border hover:border-primary/40'

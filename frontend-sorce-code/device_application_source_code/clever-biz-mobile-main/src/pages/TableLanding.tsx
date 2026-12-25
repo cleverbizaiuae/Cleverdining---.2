@@ -1,36 +1,28 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router';
 import axios from '../lib/axios';
 import { Loader2 } from 'lucide-react';
+import { isAxiosError } from 'axios';
+import { readQrTableLink } from '../lib/qrTableLink';
 import { getRegionConfig } from '../config/regionConfig';
 import { cacheBrandConfigForRestaurant, getBrandSplashSessionKey } from '../lib/useBrandConfig';
 import { clearGuestSessionStorage } from '../lib/guestSessionStorage';
 
-export default function TableLanding() {
+export default function TableLanding({ legacyDeviceId }: { legacyDeviceId?: string }) {
     const { restaurantId, tableToken } = useParams();
     const [searchParams] = useSearchParams();
     const navigate = useNavigate();
-    const [error, setError] = useState<string | null>(null);
+    const payload = useMemo(
+        () => legacyDeviceId ? { device_id: legacyDeviceId, restaurant_id: undefined } : readQrTableLink(searchParams, restaurantId, tableToken),
+        [legacyDeviceId, searchParams, restaurantId, tableToken],
+    );
+    const [error, setError] = useState<{ message: string; staffMode?: boolean } | null>(null);
 
     useEffect(() => {
+        const controller = new AbortController();
+        const { signal } = controller;
         const resolveTable = async () => {
-            const qrDeviceId = searchParams.get('id') || searchParams.get('table_id');
-            const qrTableName = searchParams.get('table') || searchParams.get('table_name');
-            const qrRestaurantId = searchParams.get('restaurant_id');
-
-            // Payload construction
-            const payload: any = {};
-            // Always include route params when present
-            if (restaurantId) payload.restaurant_id = restaurantId;
-            if (tableToken) payload.table_token = tableToken;
-
-            // Always include query params too as fallback/self-healing metadata.
-            // This lets stale token links still resolve by device_id/table_name.
-            if (qrDeviceId) payload.device_id = qrDeviceId;
-            if (qrTableName) payload.table_name = qrTableName;
-            if (qrRestaurantId) payload.restaurant_id = qrRestaurantId;
-
-            if (Object.keys(payload).length === 0) {
+            if (!payload) {
                 // No parameters provided. Keep an existing guest in the app
                 // instead of showing the scan prompt after a refresh/history jump.
                 if (localStorage.getItem('guest_session_token') || localStorage.getItem('userInfo')) {
@@ -46,11 +38,12 @@ export default function TableLanding() {
                     ? axios.get(`/api/brand-config/?restaurant_id=${encodeURIComponent(candidateRestaurantId)}`).catch(() => null)
                     : Promise.resolve(null);
                 const [res, warmedBrand] = await Promise.all([
-                    axios.post('/api/customer/resolve-table/', payload),
+                    axios.post('/api/customer/qr/resolve-table/', payload, { signal }),
                     brandRequest,
                 ]);
 
-                const { guest_session_id, session_token, table_id, table_name } = res.data;
+                if (signal.aborted) return;
+                const { guest_session_id, session_token, table_id, table_name, table_number } = res.data;
                 const resolvedRestaurantId = res.data.restaurant_id;
                 const isNewGuestSession = previousSessionToken !== session_token;
 
@@ -67,8 +60,10 @@ export default function TableLanding() {
                     }
                 }
 
+                if (signal.aborted) return;
                 if (isNewGuestSession) {
                     clearGuestSessionStorage();
+                    sessionStorage.removeItem(getBrandSplashSessionKey(resolvedRestaurantId));
                 }
 
                 // Store session token
@@ -97,6 +92,7 @@ export default function TableLanding() {
                             {
                                 id: res.data.restaurant_id, // Use validated ID from backend
                                 table_name: table_name || `Table ${table_id}`,
+                                table_number,
                                 device_id: table_id,
                                 guest_session_id,
                                 resturent_name: res.data.restaurant_name || "Restaurant",
@@ -114,38 +110,36 @@ export default function TableLanding() {
                 localStorage.setItem('userInfo', JSON.stringify(userInfo));
                 localStorage.removeItem('cb_brand_config_cache');
                 sessionStorage.removeItem('cb_splash_seen');
-                sessionStorage.removeItem(getBrandSplashSessionKey(resolvedRestaurantId));
 
                 // Redirect to home (Force reload to initialize WebSocket with new token)
                 window.location.href = '/';
-            } catch (err: any) {
-                console.error("Failed to resolve table", err);
-                setError(err.response?.data?.error || "Invalid table link");
+            } catch (err) {
+                if (signal.aborted) return;
+                const body = isAxiosError<{ error?: string; code?: string }>(err) ? err.response?.data : undefined;
+                setError({ message: body?.error || "Unable to connect to your table. Please try again.", staffMode: body?.code === "staff_ordering" });
             }
         };
 
-        resolveTable();
-    }, [restaurantId, tableToken, searchParams, navigate]);
+        void resolveTable();
+        return () => controller.abort();
+    }, [payload, navigate]);
 
     if (error) {
         return (
             <div className="flex flex-col items-center justify-center h-screen bg-gray-900 text-white p-4 text-center">
-                <div className="text-red-500 text-xl mb-4 font-bold">Connection Failed</div>
-                <p className="mb-6 text-gray-300">{error}</p>
-                <button
+                <h1 className="text-xl mb-4 font-bold">{error.staffMode ? "Table Service" : "Connection failed"}</h1>
+                <p className="mb-6 text-gray-300">{error.message}</p>
+                {!error.staffMode && <button
                     onClick={() => window.location.reload()}
                     className="px-6 py-2 bg-orange-500 hover:bg-orange-600 rounded-full font-medium transition-colors"
                 >
-                    Retry Connection
-                </button>
+                    Retry connection
+                </button>}
             </div>
         );
     }
 
-    // Check if we have params to attempt connection
-    const hasParams = restaurantId || searchParams.get('id') || searchParams.get('table_id');
-
-    if (!hasParams && !error) {
+    if (!payload) {
         return (
             <div className="flex flex-col items-center justify-center h-screen bg-gray-900 text-white p-6 text-center">
                 <div className="w-16 h-16 bg-orange-500/10 rounded-full flex items-center justify-center mb-6 text-orange-500">

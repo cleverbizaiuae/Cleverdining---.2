@@ -153,7 +153,9 @@ const syncUpsellConfigVersion = (value: unknown) => {
 const UPSELL_LOG_DISABLED_UNTIL_KEY = "cb:upsell_log_disabled_until";
 const recentLogKeys = new Map<string, number>();
 let activeLogRequests = 0;
-const MAX_ACTIVE_LOG_REQUESTS = 2;
+// A single three-item suggestion can emit three impression events plus three
+// association events. Keep that atomic analytics batch intact.
+const MAX_ACTIVE_LOG_REQUESTS = 8;
 
 const getLogDisabledUntil = () => {
   try {
@@ -191,7 +193,7 @@ const shouldSendUpsellLog = (key: string, ttlMs = 20_000) => {
 const handleUpsellLogFailure = (error: unknown) => {
   const maybeError = error as { response?: { status?: number }; code?: string };
   const status = Number(maybeError?.response?.status || 0);
-  if (!maybeError?.response || status >= 400 || maybeError?.code === "ERR_NETWORK") {
+  if (!maybeError?.response || status === 429 || status >= 500 || maybeError?.code === "ERR_NETWORK") {
     disableUpsellLoggingTemporarily();
   }
 };
@@ -323,14 +325,21 @@ export type UpsellSuggestionRequest = {
   stage?: string;
 };
 
-const getUpsellFetchLimit = (triggerPoint: UpsellTriggerPoint) =>
-  triggerPoint === "add_to_cart" ? 6 : 2;
+const getUpsellFetchLimit = (
+  triggerPoint: UpsellTriggerPoint,
+  requestedLimit?: number,
+) => {
+  const fallback = triggerPoint === "add_to_cart" ? 6 : 3;
+  const normalized = Number(requestedLimit);
+  if (!Number.isFinite(normalized)) return fallback;
+  return Math.max(1, Math.min(Math.floor(normalized), 6));
+};
 
 const getUpsellRequestKey = (params: UpsellSuggestionRequest) => {
   const restaurantId = Number(params.restaurantId || getSessionRestaurantId() || 0);
   return buildUpsellRequestKey({
     triggerPoint: params.triggerPoint,
-    limit: getUpsellFetchLimit(params.triggerPoint),
+    limit: getUpsellFetchLimit(params.triggerPoint, params.limit),
     sourceItemId: Number(params.sourceItemId || 0),
     restaurantId,
     cartItemIds: params.cartItemIds,
@@ -433,7 +442,7 @@ const fetchUpsellSuggestionsRemote = async (
   const commonParams = {
     trigger_point: params.triggerPoint,
     triggerPoint: params.triggerPoint,
-    limit: getUpsellFetchLimit(params.triggerPoint),
+    limit: getUpsellFetchLimit(params.triggerPoint, params.limit),
     restaurant_id: Number.isInteger(restaurantId) && restaurantId > 0 ? restaurantId : undefined,
     restaurantId: Number.isInteger(restaurantId) && restaurantId > 0 ? restaurantId : undefined,
     source_item_id: params.sourceItemId,
@@ -510,7 +519,7 @@ const fetchUpsellSuggestionsRemote = async (
     if (excludedItems.has(item.id)) return false;
     if (disabledItems.has(item.id)) return false;
     return true;
-  }).slice(0, getUpsellFetchLimit(params.triggerPoint)) as UpsellSuggestion[];
+  }).slice(0, getUpsellFetchLimit(params.triggerPoint, params.limit)) as UpsellSuggestion[];
 };
 
 export function fetchUpsellSuggestions(

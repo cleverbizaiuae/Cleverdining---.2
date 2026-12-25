@@ -42,6 +42,7 @@ import {
   hasItemDiscount,
   toSafeNumber,
 } from "../utils/pricing";
+import { QrGuestContact } from "./QrGuestContact";
 import { shouldShowReviewOrderModal } from "./cart-review";
 
 const DRINK_CATS = ["c2"];
@@ -412,8 +413,10 @@ const ScreenCart = () => {
     ]);
   };
 
+  const orderSubmitLock = useRef(false);
   const handleOrderNow = async () => {
-    if (isSubmittingOrder) return;
+    if (orderSubmitLock.current) return;
+    orderSubmitLock.current = true;
     setIsSubmittingOrder(true);
     try {
       const userInfo = localStorage.getItem("userInfo");
@@ -458,7 +461,6 @@ const ScreenCart = () => {
         restaurant,
         device,
         order_items: orderItems,
-        guest_session_token: guestSessionToken,
         payment_method: paymentMethod,
       };
 
@@ -467,47 +469,19 @@ const ScreenCart = () => {
         orderData.special_request = mergedNotes;
       }
 
-      let response;
+      const draft = JSON.stringify(orderData);
+      const retryKey = `qr-order-request:${tableInfo.guestSessionId || guestSessionToken}`;
+      let saved: { draft: string; id: string } | null = null;
       try {
-        response = await axiosInstance.post(
-          `/api/customer/orders/?guest_token=${guestSessionToken}`,
-          orderData,
-          {
-            headers: {
-              "X-Guest-Session-Token": guestSessionToken,
-            },
-          }
-        );
-      } catch (postError: any) {
-        // Backward-compatible fallback for backends that still reject notes/special_request
-        const responseData = postError?.response?.data;
-        const isTimingFieldValidationError =
-          responseData &&
-          typeof responseData === "object" &&
-          ("notes" in responseData ||
-            "special_request" in responseData ||
-            JSON.stringify(responseData).toLowerCase().includes("unknown field"));
-        if (
-          mergedNotes &&
-          postError?.response?.status === 400 &&
-          isTimingFieldValidationError
-        ) {
-          const fallbackOrderData = { ...orderData };
-          delete fallbackOrderData.notes;
-          delete fallbackOrderData.special_request;
-          response = await axiosInstance.post(
-            `/api/customer/orders/?guest_token=${guestSessionToken}`,
-            fallbackOrderData,
-            {
-              headers: {
-                "X-Guest-Session-Token": guestSessionToken,
-              },
-            }
-          );
-        } else {
-          throw postError;
-        }
+        saved = JSON.parse(sessionStorage.getItem(retryKey) ?? "null");
+      } catch {
+        // An unreadable saved request is equivalent to a new draft.
       }
+      const requestId = saved?.draft === draft ? saved.id : crypto.randomUUID();
+      sessionStorage.setItem(retryKey, JSON.stringify({ draft, id: requestId }));
+      const response = await axiosInstance.post("/api/customer/orders/", { ...orderData, request_id: requestId });
+      if (!response.data?.id) throw new Error("The order was not confirmed. Retry to check its status.");
+      sessionStorage.removeItem(retryKey);
 
       const placedAt = new Date().toISOString();
       const backendItemsSnapshot = Array.isArray(response?.data?.order_items)
@@ -532,25 +506,6 @@ const ScreenCart = () => {
           ? "Order saved. Redirecting to secure payment..."
           : "Order placed successfully!"
       );
-
-      try {
-        const { getPlayerSession } = await import("../lib/playerSession");
-        const player = getPlayerSession();
-        if (player?.phone && player?.name && player.name !== "Guest") {
-          const points = Math.max(1, Math.floor(orderTotal));
-          await axiosInstance.post("/api/loyalty/earn", {
-            phone: player.phone,
-            name: player.name,
-            points,
-            orderId: response?.data?.id,
-            restaurantId: tableInfo.restaurantId,
-            amount: orderTotal,
-            description: `Order ${currencyCode} ${orderTotal.toFixed(0)} - ${points} pts earned`,
-          });
-        }
-      } catch {
-        // Loyalty is non-blocking. Order placement must never fail because points failed.
-      }
 
       // Close the populated review before clearing its backing cart data.
       // clearCart also waits for the server, so clearing first briefly rendered
@@ -603,7 +558,7 @@ const ScreenCart = () => {
         if (payBeforeOrder && paymentMethod === "card") {
           try {
             const checkoutResponse = await axiosInstance.post(
-              `/api/customer/create-checkout-session/${response.data.id}/?guest_token=${guestSessionToken}`,
+              `/api/customer/create-checkout-session/${response.data.id}/`,
               { provider: "card" },
               {
                 headers: {
@@ -642,21 +597,17 @@ const ScreenCart = () => {
         }
 
         navigate(`/dashboard/orders`);
-      } else {
-        // Fallback if ID is missing (should not happen with backend fix)
-        console.error("Order ID missing in response", response.data);
-        toast.error("Order placed, but ID missing. Check Orders tab.");
-        navigate("/dashboard/orders");
       }
     } catch (error: any) {
       console.error("Failed to place order:", error);
-      let errorMessage = "Failed to place order. Please try again.";
+      let errorMessage = !error.response && error.message === "The order was not confirmed. Retry to check its status."
+        ? error.message : "Failed to place order. Please try again.";
 
       if (error.response?.data) {
         if (Array.isArray(error.response.data)) {
           errorMessage = error.response.data.map((e: any) => typeof e === 'string' ? e : JSON.stringify(e)).join(", ");
         } else if (typeof error.response.data === 'object') {
-          errorMessage = error.response.data.detail || error.response.data.non_field_errors?.[0] || JSON.stringify(error.response.data);
+          errorMessage = error.response.data.error || error.response.data.detail || error.response.data.non_field_errors?.[0] || JSON.stringify(error.response.data);
         } else {
           errorMessage = String(error.response.data);
         }
@@ -671,17 +622,9 @@ const ScreenCart = () => {
         return;
       }
 
-      // Check for "writable nested fields" error (Backend issue workaround)
-      if (errorMessage.includes("writable nested fields")) {
-        toast.success("Order placed successfully!");
-        setShowReviewModal(false);
-        void clearCart();
-        navigate("/dashboard/orders");
-        return;
-      }
-
       toast.error(errorMessage);
     } finally {
+      orderSubmitLock.current = false;
       setIsSubmittingOrder(false);
     }
   };
@@ -992,10 +935,6 @@ const ScreenCart = () => {
                   <MapPin className="w-3 h-3" strokeWidth={1.8} />
                   Table {tableNumber}
                 </span>
-                <span className="flex items-center gap-1 bg-primary/8 text-primary text-xs font-semibold px-2.5 py-1 rounded-full">
-                  <Clock3 className="w-3 h-3" strokeWidth={1.8} />
-                  ~15–20 min
-                </span>
               </div>
             </div>
 
@@ -1088,6 +1027,7 @@ const ScreenCart = () => {
                   className="h-12 w-full resize-none rounded-xl border border-border bg-secondary p-2.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:ring-primary/20"
                 />
               </div>
+              <QrGuestContact />
             </div>
 
             <div className="flex shrink-0 flex-col gap-1.5 border-t border-border bg-card p-2.5 sm:p-3">

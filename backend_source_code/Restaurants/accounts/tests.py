@@ -51,3 +51,58 @@ class StaffLoginRestaurantContextTests(TestCase):
         self.assertEqual(restaurants[0]["id"], restaurant.id)
         self.assertEqual(restaurants[0]["region"], "UK")
         self.assertEqual(restaurants[0]["currency"], "GBP")
+
+
+class SuperAdminLoginTests(TestCase):
+    def test_login_only_issues_tokens_to_platform_super_admins(self):
+        password = "synthetic-admin-password"
+        User.objects.create_user(
+            username="limited-admin", email="limited@example.test", password=password, role="admin", is_staff=True,
+        )
+        User.objects.create_user(
+            username="platform-admin", email="platform@example.test", password=password,
+            role="admin", is_staff=True, is_superuser=True,
+        )
+        client = APIClient()
+        limited = client.post("/superadmin/login/", {"email": "limited@example.test", "password": password}, format="json")
+        self.assertEqual(limited.status_code, 403)
+        self.assertNotIn("access", limited.data)
+        admin = client.post("/superadmin/login/", {"email": "platform@example.test", "password": password}, format="json")
+        self.assertEqual(admin.status_code, 200, admin.data)
+        client.credentials(HTTP_AUTHORIZATION=f"Bearer {admin.data['access']}")
+        self.assertEqual(client.get("/owners/registered-restaurants/").status_code, 200)
+
+
+class TeamManagementAuthorizationTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            email="team-owner@example.com",
+            username="Team Owner",
+            password="test-password",
+            role="owner",
+        )
+        self.restaurant = Restaurant.objects.create(
+            resturent_name="Team Restaurant",
+            location="Dubai",
+            phone_number="+971500006666",
+            owner=self.owner,
+        )
+        self.staff = User.objects.create_user(
+            email="team-staff@example.com",
+            username="Team Staff",
+            password="test-password",
+            role="staff",
+        )
+        ChefStaff.objects.create(
+            restaurant=self.restaurant,
+            user=self.staff,
+            action="active",
+        )
+
+    def test_staff_cannot_access_team_management_api(self):
+        client = APIClient()
+        client.force_authenticate(self.staff)
+
+        response = client.get("/owners/chef-staff/")
+
+        self.assertEqual(response.status_code, 403)

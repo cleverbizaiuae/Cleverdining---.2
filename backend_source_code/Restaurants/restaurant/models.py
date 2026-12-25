@@ -2,9 +2,15 @@ from django.db import models
 from accounts.models import User
 from django.core.exceptions import ValidationError
 from django.utils import timezone as dj_timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import uuid
 
 class Restaurant(models.Model):
+    class OrderingMode(models.TextChoices):
+        BOTH = 'both', 'Both portals'
+        QR = 'qr', 'QR ordering'
+        STAFF = 'staff', 'Table Service'
+
     REGION_CHOICES = [
         ('UAE', 'UAE'),
         ('UK', 'UK'),
@@ -47,6 +53,12 @@ class Restaurant(models.Model):
     # Capacity
     qr_codes = models.PositiveIntegerField(default=10)
     table_count = models.PositiveIntegerField(default=10)
+    has_bar = models.BooleanField(default=False)
+    ordering_mode = models.CharField(max_length=5, choices=OrderingMode.choices, default=OrderingMode.BOTH)
+    bar_label = models.CharField(max_length=40, default="Bar")
+    service_charge_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    vat_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    prices_include_vat = models.BooleanField(default=False)
     payment_processor = models.CharField(max_length=30, default='stripe')
     
     # Subscription
@@ -81,6 +93,17 @@ class Restaurant(models.Model):
     @property
     def active_business_day(self):
         return self.business_days.filter(is_active=True).last()
+
+    @property
+    def service_stations(self):
+        return [{"id": "bar", "label": self.bar_label}] if self.has_bar else []
+
+    def service_date(self):
+        try:
+            zone = ZoneInfo(self.timezone)
+        except (ValueError, ZoneInfoNotFoundError):
+            zone = ZoneInfo(self.region_settings["timezone"])
+        return dj_timezone.localdate(timezone=zone)
 
     @property
     def region_settings(self):
@@ -145,3 +168,51 @@ class BusinessDay(models.Model):
     def __str__(self):
         status = "Open" if self.is_active else "Closed"
         return f"{self.restaurant.resturent_name} - {self.opened_at.strftime('%Y-%m-%d')} ({status})"
+
+
+# Register the inventory models in the restaurant app.
+from .inventory_models import (
+    InventoryAlertState, InventoryBatch, InventoryCategory, InventoryDeduction,
+    InventoryMaterial, InventoryMovement, InventoryPurchase, InventoryPurchaseLine,
+    InventoryOrderDeduction, InventoryRecipe, InventoryRecipeAudit, InventoryRecipeLine, InventorySettings, InventorySupplier,
+)
+
+
+class OperationsPackage(models.Model):
+    key = models.CharField(primary_key=True, max_length=12, choices=[('Starter', 'Starter'), ('Growth', 'Growth')])
+    name = models.CharField(max_length=60)
+    description = models.CharField(max_length=250)
+    prices = models.JSONField()
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class OperationsLicence(models.Model):
+    restaurant = models.OneToOneField(Restaurant, on_delete=models.CASCADE, related_name='operations_licence')
+    package = models.ForeignKey(OperationsPackage, on_delete=models.PROTECT)
+    start = models.DateField()
+    end = models.DateField()
+    term = models.PositiveSmallIntegerField()
+    due = models.DateField(null=True)
+    amount = models.DecimalField(max_digits=11, decimal_places=2, default=0)
+    frequency = models.CharField(max_length=12, default='monthly')
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class LocationGroup(models.Model):
+    owner = models.OneToOneField(User, on_delete=models.CASCADE, related_name='location_group')
+    name = models.CharField(max_length=120)
+    color = models.CharField(max_length=7, default='#0055FE')
+    tagline = models.CharField(max_length=180, blank=True)
+    enabled = models.BooleanField(default=True)
+
+
+class AdministrationEvent(models.Model):
+    actor = models.ForeignKey(User, null=True, on_delete=models.SET_NULL)
+    restaurant = models.ForeignKey(Restaurant, null=True, on_delete=models.SET_NULL)
+    group = models.ForeignKey(LocationGroup, null=True, on_delete=models.SET_NULL)
+    action = models.CharField(max_length=180)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class PlatformContact(models.Model):
+    whatsapp_number = models.CharField(max_length=15, blank=True)

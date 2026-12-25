@@ -60,6 +60,12 @@ class CustomerRestaurantLink(models.Model):
     total_spent = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     first_visit = models.DateTimeField(auto_now_add=True)
     last_visit = models.DateTimeField(auto_now=True)
+    gender = models.CharField(max_length=40, blank=True)
+    tag_override = models.CharField(max_length=50, blank=True)
+    dietary = models.CharField(max_length=500, blank=True)
+    profile_notes = models.CharField(max_length=1000, blank=True)
+    allow_email_export = models.BooleanField(default=False)
+    allow_phone_export = models.BooleanField(default=False)
 
     class Meta:
         db_table = "customer_restaurant_links"
@@ -74,12 +80,14 @@ class CustomerRestaurantLink(models.Model):
 
 
 class LoyaltyTransaction(models.Model):
+    request_id = models.UUIDField(null=True, unique=True)
     TYPE_CHOICES = [
         ("earn_order", "Earn Order"),
         ("earn_game", "Earn Game"),
         ("redeem", "Redeem"),
         ("bonus", "Bonus"),
         ("expire", "Expire"),
+        ("refund", "Refund"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

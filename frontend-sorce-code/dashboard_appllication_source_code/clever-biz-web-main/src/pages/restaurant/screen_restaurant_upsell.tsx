@@ -1275,13 +1275,13 @@ const ScreenRestaurantUpsell = () => {
                       {pairingRows.length} pairing{pairingRows.length !== 1 ? "s" : ""} ready to apply
                     </p>
                     <p className="mt-0.5 text-xs text-slate-500">
-                      Convert all learned pairings into Smart Rules automatically — existing rules are never overwritten.
+                      Convert all learned pairings into Smart Rules automatically, existing rules are never overwritten.
                     </p>
                     {applyResult && (
                       <p className="mt-1.5 text-xs font-semibold text-[#0055FE]">
                         {applyResult.applied > 0
                           ? `✓ ${applyResult.applied} rule${applyResult.applied !== 1 ? "s" : ""} applied${applyResult.skipped > 0 ? `, ${applyResult.skipped} already existed` : ""}`
-                          : `All ${applyResult.skipped} rules already existed — nothing new to apply`}
+                          : `All ${applyResult.skipped} rules already existed, nothing new to apply`}
                       </p>
                     )}
                   </div>

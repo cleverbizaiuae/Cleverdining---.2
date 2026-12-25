@@ -1,6 +1,6 @@
 import { ImageIcon } from "lucide-react";
 import { cn } from "clsx-for-tailwind";
-import { resolveMediaUrl } from "../../lib/media";
+import { OptimizedImage } from "../../components/OptimizedImage";
 
 export type CategoryItemType = {
   id: number;
@@ -30,19 +30,13 @@ export const CategoryItem = ({ cat, isActive, onClick }: CategoryItemProps) => {
     >
       {cat.image ? (
         <div className="absolute inset-0 z-0">
-          <img
-            src={resolveMediaUrl(cat.image)}
+          <OptimizedImage
+            src={cat.image}
             alt={cat.Category_name}
             width={72}
             height={72}
-            loading="lazy"
-            decoding="async"
-            fetchPriority="low"
+            eager
             className="w-full h-full object-cover object-center opacity-90 transition-transform duration-500 group-hover:scale-110"
-            onError={(e) => {
-              e.currentTarget.style.display = "none";
-              e.currentTarget.parentElement?.classList.add("bg-secondary");
-            }}
           />
           <div className={cn("absolute inset-0 transition-colors", isActive ? "bg-primary/25" : "bg-black/20 group-hover:bg-black/5")} />
         </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, Outlet, useLocation } from "react-router";
 import {
   BarChart3,
@@ -12,7 +12,8 @@ import {
   PanelLeftOpen,
   X,
 } from "lucide-react";
-import { getBrandingSettings } from "./store";
+import { useGroup } from "../operations/useGroup";
+import { MANAGER_DASHBOARD_PATHS, getStaffLoginPath } from "@/lib/auth";
 
 type MenuEntry = {
   label: string;
@@ -30,7 +31,7 @@ const MENU: MenuEntry[] = [
 ];
 
 function titleFromPath(pathname: string): string {
-  const found = MENU.find((entry) => pathname === entry.path || pathname.startsWith(`${entry.path}/`));
+  const found = MENU.find((entry) => pathname === entry.path || entry.path !== "/multilocation" && pathname.startsWith(`${entry.path}/`));
   return found?.label || "Dashboard";
 }
 
@@ -38,17 +39,10 @@ export default function MultiLocationLayout() {
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [brandLabel, setBrandLabel] = useState(() => getBrandingSettings().restaurantName?.trim() || "Group Owner");
-
-  useEffect(() => {
-    const refresh = () => setBrandLabel(getBrandingSettings().restaurantName?.trim() || "Group Owner");
-    window.addEventListener("storage", refresh);
-    window.addEventListener("branding-updated", refresh);
-    return () => {
-      window.removeEventListener("storage", refresh);
-      window.removeEventListener("branding-updated", refresh);
-    };
-  }, []);
+  const {data}=useGroup();
+  const brandLabel = data?.name || "My locations";
+  const current = location.pathname.replace("/staff-multilocation","/multilocation");
+  const back = getStaffLoginPath().startsWith("/ts/") ? MANAGER_DASHBOARD_PATHS.ts : MANAGER_DASHBOARD_PATHS.qr;
 
   return (
     <div className="admin-typography min-h-screen bg-slate-50 flex font-inter">
@@ -61,7 +55,7 @@ export default function MultiLocationLayout() {
       )}
 
       <aside
-        className={`fixed lg:static inset-y-0 left-0 z-50 bg-white border-r border-slate-200 transition-all duration-200 ${
+        className={`fixed overflow-y-auto shrink-0 lg:static inset-y-0 left-0 z-50 bg-white border-r border-slate-200 transition-all duration-200 ${
           collapsed ? "w-[84px]" : "w-[280px]"
         } ${mobileOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}
       >
@@ -92,9 +86,9 @@ export default function MultiLocationLayout() {
         </div>
 
         <nav className="p-3 space-y-1">
-          {MENU.map((entry) => {
+          {MENU.filter(item=>data?.enabled || ["Dashboard","Reports","Locations"].includes(item.label)).map((entry) => {
             const Icon = entry.icon;
-            const active = location.pathname === entry.path || location.pathname.startsWith(`${entry.path}/`);
+            const active = current === entry.path || entry.path !== "/multilocation" && current.startsWith(`${entry.path}/`);
             return (
               <Link
                 key={entry.path}
@@ -120,6 +114,7 @@ export default function MultiLocationLayout() {
               </Link>
             );
           })}
+        <Link className="block p-3 text-sm font-semibold text-blue-700" to={back}>{collapsed?"Back":"Back to restaurant"}</Link>
         </nav>
       </aside>
 
@@ -128,12 +123,12 @@ export default function MultiLocationLayout() {
           <div className="flex items-center gap-3">
             <button
               className="lg:hidden w-10 h-10 rounded-lg border border-slate-200 text-slate-500 flex items-center justify-center"
-              onClick={() => setMobileOpen(true)}
+              aria-label="Open navigation" onClick={() => { setCollapsed(false); setMobileOpen(true); }}
             >
               <Menu size={18} />
             </button>
             <div>
-              <h1 className="admin-page-title text-slate-900">{titleFromPath(location.pathname)}</h1>
+              <h1 className="admin-page-title text-slate-900">{titleFromPath(current)}</h1>
               <p className="text-xs text-slate-500">{new Date().toLocaleDateString("en-GB", {
                 weekday: "long",
                 day: "numeric",
@@ -142,7 +137,7 @@ export default function MultiLocationLayout() {
               })}</p>
             </div>
           </div>
-          <div className="text-right">
+          <div className="hidden sm:block text-right">
             <p className="text-sm font-semibold text-slate-900">Owner Workspace</p>
             <p className="text-xs text-slate-500">White-label multi-location control</p>
           </div>

@@ -19,6 +19,7 @@ class Order(models.Model):
     tip_percentage = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     tip_type = models.CharField(max_length=20, choices=[('percentage','Percentage'), ('custom_amount','Custom Amount'), ('custom_percentage','Custom Percentage')], default='custom_amount', null=True, blank=True)
     is_walk_in = models.BooleanField(default=False)
+    guest_request_id = models.UUIDField(null=True, blank=True, editable=False)
     created_time = models.DateTimeField(auto_now_add=True)
     updated_time = models.DateTimeField(auto_now=True)
 
@@ -29,6 +30,9 @@ class Order(models.Model):
             models.Index(fields=['restaurant', 'created_time']),
             models.Index(fields=['restaurant', 'status']),
             models.Index(fields=['guest_session']),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=['guest_session', 'guest_request_id'], name='unique_guest_order_request'),
         ]
         
         
@@ -42,12 +46,44 @@ class OrderItem(models.Model):
     item = models.ForeignKey(Item, on_delete=models.CASCADE)
     quantity = models.PositiveIntegerField(default=1)
     price = models.DecimalField(max_digits=12, decimal_places=2)  # Copy from item.price
+    station_id = models.CharField(max_length=7, choices=Item.Station.choices, default=Item.Station.KITCHEN)
+    item_name_snapshot = models.CharField(max_length=255, blank=True)
+    recipe_snapshot = models.JSONField(null=True, blank=True)
 
     def get_total_price(self):
         return self.quantity * self.price
 
     def __str__(self):
         return f"{self.quantity} x {self.item.item_name}"
+
+
+class QrStationTicket(models.Model):
+    class Status(models.TextChoices):
+        PENDING = 'pending', 'New'
+        PREPARING = 'preparing', 'Preparing'
+        READY = 'ready', 'Ready'
+
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name='station_tickets')
+    station_id = models.CharField(max_length=7, choices=Item.Station.choices)
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.PENDING)
+    started_by = models.ForeignKey('accounts.User', on_delete=models.SET_NULL, null=True, related_name='+')
+    started_at = models.DateTimeField(null=True, blank=True)
+    ready_by = models.ForeignKey('accounts.User', on_delete=models.SET_NULL, null=True, related_name='+')
+    ready_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['order', 'station_id'], name='unique_qr_order_station'),
+        ]
+
+
+class QrTicketTransition(models.Model):
+    ticket = models.ForeignKey(QrStationTicket, related_name='transitions', on_delete=models.CASCADE)
+    actor = models.ForeignKey('accounts.User', on_delete=models.SET_NULL, null=True)
+    from_status = models.CharField(max_length=12, choices=QrStationTicket.Status.choices)
+    to_status = models.CharField(max_length=12, choices=QrStationTicket.Status.choices)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 class Cart(models.Model):
     guest_session = models.ForeignKey('device.GuestSession', on_delete=models.CASCADE, related_name='carts')
@@ -277,3 +313,7 @@ class UpsellLLMDecision(models.Model):
 
     def __str__(self):
         return f"{self.restaurant_id}:{self.source_item_id or 'cart'}->{self.selected_item_id or 'none'}"
+
+
+# Keep Table Service records independent of the QR order and payment queries.
+from .service_models import ServiceTableSession, ServiceTicket, ServiceTicketChange, ServiceTicketEvent, ServiceTicketLine  # noqa: E402,F401

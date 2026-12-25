@@ -1,13 +1,18 @@
+import csv
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.db.models import Q
+from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-from rest_framework import status
-from rest_framework.permissions import AllowAny
+from rest_framework import serializers, status
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.permissions import IsOwnerRole, IsSuperAdmin
 from order.models import Order
 from restaurant.models import Restaurant
 
@@ -98,12 +103,12 @@ def _loyalty_transaction_payload(entry: LoyaltyTransaction):
     }
 
 
-def _game_score_payload(score: GameScore):
+def _game_score_payload(score: GameScore, *, include_contact=False):
     return {
         "id": str(score.id),
         "playerName": score.player_name,
-        "phone": score.phone,
-        "customerId": str(score.customer_id) if score.customer_id else None,
+        **({"phone": score.phone, "customerId": str(score.customer_id) if score.customer_id else None}
+           if include_contact else {}),
         "gameType": score.game_type,
         "score": score.score,
         "restaurantId": str(score.restaurant_id) if score.restaurant_id else None,
@@ -129,14 +134,17 @@ def _touch_restaurant_link(customer: Customer, restaurant: Restaurant | None):
     return link
 
 
-def lookup_or_create_customer(phone: str, name: str, restaurant: Restaurant | None):
+def lookup_or_create_customer(phone: str, name: str, restaurant: Restaurant | None, *, visit=True):
     normalized_phone = str(phone or "").strip()
     normalized_name = str(name or "Guest").strip() or "Guest"
     if not normalized_phone:
         raise ValueError("phone is required")
 
-    customer = Customer.objects.select_for_update().filter(phone=normalized_phone).first()
-    if customer:
+    customer, created = Customer.objects.select_for_update().get_or_create(
+        phone=normalized_phone,
+        defaults={'name': normalized_name, 'restaurant': restaurant, 'tier': _compute_tier(0)},
+    )
+    if not created:
         fields_to_update = []
         if normalized_name != "Guest" and customer.name == "Guest":
             customer.name = normalized_name
@@ -147,17 +155,12 @@ def lookup_or_create_customer(phone: str, name: str, restaurant: Restaurant | No
         if fields_to_update:
             fields_to_update.append("updated_at")
             customer.save(update_fields=fields_to_update)
+    if visit:
         _touch_restaurant_link(customer, restaurant)
-        return customer, False
-
-    customer = Customer.objects.create(
-        phone=normalized_phone,
-        name=normalized_name,
-        restaurant=restaurant,
-        tier=_compute_tier(0),
-    )
-    _touch_restaurant_link(customer, restaurant)
-    return customer, True
+    elif restaurant:
+        CustomerRestaurantLink.objects.get_or_create(customer=customer, restaurant=restaurant,
+            defaults={'visit_count': 0, 'restaurant_name': restaurant.resturent_name})
+    return customer, created
 
 
 def earn_points(
@@ -208,22 +211,65 @@ def earn_points(
     )
 
 
+def crm_restaurant(request):
+    if request.user.role == 'owner':
+        restaurants = Restaurant.objects.filter(owner=request.user)
+    else:
+        restaurants = Restaurant.objects.filter(chefstaffs__user=request.user, chefstaffs__action='active')
+    selected = request.query_params.get('restaurantId') or request.query_params.get('restaurant_id')
+    if selected:
+        restaurants = restaurants.filter(pk=serializers.IntegerField(min_value=1).run_validation(selected))
+    restaurant = restaurants.first()
+    if not restaurant:
+        raise PermissionDenied('Select a restaurant you manage.')
+    return restaurant
+
+
+def crm_customers(restaurant):
+    return Customer.objects.filter(
+        Q(restaurant=restaurant) | Q(restaurant_links__restaurant=restaurant)
+    ).distinct()
+
+
+def crm_customer_payload(customer, restaurant):
+    data = _customer_payload(customer)
+    if customer.restaurant_id != restaurant.pk:
+        data['notes'] = None
+    return data
+
+
 class CrmCustomerListAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsAuthenticated, IsOwnerRole]
+    export = False
 
     def get(self, request):
         ensure_customer_intelligence_schema()
-        restaurant_id = request.query_params.get("restaurantId") or request.query_params.get("restaurant_id")
-        queryset = Customer.objects.select_related("restaurant").order_by("-created_at")
-        if restaurant_id:
-            queryset = queryset.filter(restaurant_id=restaurant_id)
-        return Response([_customer_payload(customer) for customer in queryset], status=status.HTTP_200_OK)
+        restaurant = crm_restaurant(request)
+        queryset = crm_customers(restaurant).order_by('-created_at')
+        if not self.export:
+            return Response([crm_customer_payload(customer, restaurant) for customer in queryset])
+        contacts = {row.customer_id: row for row in CustomerRestaurantLink.objects.filter(restaurant=restaurant)}
+        response = HttpResponse(content_type='text/csv; charset=utf-8')
+        response['Content-Disposition'] = 'attachment; filename="customers.csv"'
+        response['Cache-Control'] = 'no-store'
+        writer = csv.writer(response)
+        writer.writerow(['Name', 'Email', 'Phone', 'Email opt-in', 'Phone opt-in'])
+        for customer in queryset.iterator():
+            link = contacts.get(customer.pk)
+            email_opt_in = bool(link and link.allow_email_export)
+            phone_opt_in = bool(link and link.allow_phone_export)
+            writer.writerow([csv_cell(customer.name), csv_cell(customer.email) if email_opt_in else '',
+                             csv_cell(customer.phone) if phone_opt_in else '', email_opt_in, phone_opt_in])
+        return response
+
+
+def csv_cell(value):
+    value = value or ''
+    return "'" + value if value.lstrip().startswith(('=', '+', '-', '@')) else value
 
 
 class SuperCrmCustomerListAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsAuthenticated, IsSuperAdmin]
 
     def get(self, request):
         ensure_customer_intelligence_schema()
@@ -243,38 +289,92 @@ class SuperCrmCustomerListAPIView(APIView):
         return Response(payload, status=status.HTTP_200_OK)
 
 
+class CrmProfileUpdate(serializers.Serializer):
+    gender = serializers.CharField(max_length=40, required=False, allow_blank=True)
+    tagOverride = serializers.CharField(source='tag_override', max_length=50, required=False, allow_blank=True)
+    dietary = serializers.CharField(max_length=500, required=False, allow_blank=True)
+    profileNotes = serializers.CharField(source='profile_notes', max_length=1000, required=False, allow_blank=True)
+    notes = serializers.CharField(max_length=2000, allow_blank=True, required=False)
+    name = serializers.CharField(max_length=100, required=False)
+    email = serializers.EmailField(allow_blank=True, required=False)
+    allowEmailExport = serializers.BooleanField(required=False, source='allow_email_export')
+    allowPhoneExport = serializers.BooleanField(required=False, source='allow_phone_export')
+
+
 class CrmCustomerDetailAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsAuthenticated, IsOwnerRole]
 
     def get(self, request, customer_id):
         ensure_customer_intelligence_schema()
-        customer = get_object_or_404(Customer.objects.select_related("restaurant"), pk=customer_id)
-        restaurant_links = CustomerRestaurantLink.objects.select_related("restaurant").filter(customer=customer).order_by("-last_visit")
-        loyalty_transactions = LoyaltyTransaction.objects.filter(customer=customer).order_by("-created_at")
-        payload = _customer_payload(customer)
-        payload["restaurantLinks"] = [_restaurant_link_payload(link) for link in restaurant_links]
-        payload["loyaltyTransactions"] = [_loyalty_transaction_payload(entry) for entry in loyalty_transactions]
-        return Response(payload, status=status.HTTP_200_OK)
+        restaurant = crm_restaurant(request)
+        customer = get_object_or_404(crm_customers(restaurant), pk=customer_id)
+        return Response(self.details(customer, restaurant))
 
+    def details(self, customer, restaurant):
+        link = CustomerRestaurantLink.objects.filter(customer=customer, restaurant=restaurant).first()
+        loyalty_transactions = LoyaltyTransaction.objects.filter(customer=customer, restaurant=restaurant).order_by("-created_at")
+        payload = crm_customer_payload(customer, restaurant)
+        payload["restaurantLinks"] = [_restaurant_link_payload(link)] if link else []
+        payload["loyaltyTransactions"] = [_loyalty_transaction_payload(entry) for entry in loyalty_transactions]
+        payload['sources'] = [label for label, present in (
+            ('Paid order', loyalty_transactions.filter(type='earn_order').exists()),
+            ('Game', GameScore.objects.filter(customer=customer, restaurant=restaurant).exists())) if present]
+        payload.update(gender=link.gender if link else '', tagOverride=link.tag_override if link else '',
+                       automaticTag='Returning' if link and link.visit_count > 1 else 'New',
+                       dietary=link.dietary if link else '', profileNotes=link.profile_notes if link else '')
+        payload["allowEmailExport"] = bool(link and link.allow_email_export)
+        payload["allowPhoneExport"] = bool(link and link.allow_phone_export)
+        payload["gameScores"] = [_game_score_payload(score) for score in GameScore.objects.filter(
+            customer=customer, restaurant=restaurant,
+        ).order_by('-score', '-created_at')[:5]]
+        return payload
+
+    @transaction.atomic
     def patch(self, request, customer_id):
         ensure_customer_intelligence_schema()
-        customer = get_object_or_404(Customer, pk=customer_id)
-        allowed_fields = {
-            "notes": "notes",
-            "name": "name",
-            "email": "email",
-        }
-        fields_to_update = []
-        for incoming, field_name in allowed_fields.items():
-            if incoming not in request.data:
-                continue
-            setattr(customer, field_name, request.data.get(incoming))
-            fields_to_update.append(field_name)
-        if fields_to_update:
-            fields_to_update.append("updated_at")
-            customer.save(update_fields=fields_to_update)
-        return Response(_customer_payload(customer), status=status.HTTP_200_OK)
+        restaurant = crm_restaurant(request)
+        allowed = crm_customers(restaurant).values('pk')
+        customer = get_object_or_404(Customer.objects.select_for_update().filter(pk__in=allowed), pk=customer_id)
+        data = CrmProfileUpdate(data=request.data)
+        data.is_valid(raise_exception=True)
+        fields = data.validated_data.copy()
+        consent = {key: fields.pop(key) for key in ('allow_email_export', 'allow_phone_export', 'gender', 'tag_override', 'dietary', 'profile_notes') if key in fields}
+        if fields:
+            if customer.restaurant_id != restaurant.pk:
+                raise PermissionDenied('Only the primary restaurant can edit this profile.')
+            for key, value in fields.items():
+                setattr(customer, key, value)
+            customer.save(update_fields=[*fields, 'updated_at'])
+        if consent:
+            link, _ = CustomerRestaurantLink.objects.get_or_create(
+                customer=customer, restaurant=restaurant, defaults={'visit_count': 0},
+            )
+            for key, value in consent.items():
+                setattr(link, key, value)
+            link.save(update_fields=list(consent))
+        return Response(self.details(customer, restaurant))
+
+
+@transaction.atomic
+def record_paid_guest_visit(order_id):
+    order = Order.objects.select_for_update().filter(pk=order_id, payment_status='paid').exclude(status='cancelled').first()
+    if not order or not order.guest_session_id:
+        return None
+    existing = LoyaltyTransaction.objects.filter(order=order, type__in=['earn_order', 'refund']).first()
+    if existing and existing.type == 'earn_order':
+        return existing
+    contact = order.guest_session.contact
+    if contact.get('consent') is not True or not contact.get('phone') or order.total_price <= 0:
+        return None
+    customer, _ = lookup_or_create_customer(contact['phone'], contact.get('name'), order.restaurant)
+    if not customer.email and contact.get('email'):
+        customer.email = contact['email']
+        customer.save(update_fields=['email', 'updated_at'])
+    return earn_points(
+        customer, max(1, int(order.total_price)), restaurant=order.restaurant,
+        description=f'Paid order #{order.pk}', transaction_type='earn_order', order=order,
+        amount=order.total_price, count_order=True,
+    )
 
 
 class LoyaltyEarnAPIView(APIView):
@@ -282,94 +382,91 @@ class LoyaltyEarnAPIView(APIView):
     authentication_classes = []
 
     def post(self, request):
-        ensure_customer_intelligence_schema()
-        phone = str(_pick(request.data, "phone", default="") or "").strip()
-        name = str(_pick(request.data, "name", "playerName", default="Guest") or "Guest").strip() or "Guest"
-        points = _points(_pick(request.data, "points", default=0))
-        if not phone or points <= 0:
-            return Response({"error": "phone and positive points are required"}, status=status.HTTP_400_BAD_REQUEST)
-
-        restaurant = _restaurant_from_value(_pick(request.data, "restaurantId", "restaurant_id"))
-        order_id = _pick(request.data, "orderId", "order_id")
-        order = Order.objects.filter(pk=order_id).first() if order_id else None
-        amount = _money(_pick(request.data, "amount", "total", default=0))
-        description = str(_pick(request.data, "description", default=f"Earned {points} loyalty points") or "").strip()
-
-        with transaction.atomic():
-            customer, is_new = lookup_or_create_customer(phone, name, restaurant)
-            entry = earn_points(
-                customer,
-                points,
-                restaurant=restaurant,
-                description=description,
-                transaction_type="earn_order",
-                order=order,
-                amount=amount,
-                count_order=bool(order_id or amount > 0),
-            )
-
+        from .qr_access import guest_session_for
+        session = guest_session_for(request)
+        if not session:
+            raise PermissionDenied('Open your table session first.')
+        order_id = serializers.IntegerField(min_value=1).run_validation(_pick(request.data, 'orderId', 'order_id'))
+        order = get_object_or_404(Order, pk=order_id, guest_session=session, restaurant=session.device.restaurant)
+        entry = record_paid_guest_visit(order.pk)
+        if not entry:
+            return Response({'detail': 'A paid order with a saved guest contact is required.'}, status=409)
         return Response(
             {
-                "customer": _customer_payload(customer),
+                "customer": _customer_payload(entry.customer),
                 "transaction": _loyalty_transaction_payload(entry),
-                "isNew": is_new,
-            },
-            status=status.HTTP_201_CREATED if is_new else status.HTTP_200_OK,
+            }
         )
+
+
+class RedemptionInput(serializers.Serializer):
+    requestId = serializers.UUIDField()
+    customerId = serializers.UUIDField()
+    points = serializers.IntegerField(min_value=1, max_value=2147483647)
+    description = serializers.CharField(max_length=250)
 
 
 class LoyaltyRedeemAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsAuthenticated, IsOwnerRole]
 
+    @transaction.atomic
     def post(self, request):
-        ensure_customer_intelligence_schema()
-        customer_id = _pick(request.data, "customerId", "customer_id")
-        phone = str(_pick(request.data, "phone", default="") or "").strip()
-        points = _points(_pick(request.data, "points", default=0))
-        if points <= 0:
-            return Response({"error": "positive points are required"}, status=status.HTTP_400_BAD_REQUEST)
-
-        customer = Customer.objects.filter(pk=customer_id).first() if customer_id else Customer.objects.filter(phone=phone).first()
-        if not customer:
-            return Response({"error": "customer not found"}, status=status.HTTP_404_NOT_FOUND)
-        if customer.loyalty_points < points:
-            return Response({"error": "insufficient points"}, status=status.HTTP_400_BAD_REQUEST)
-
-        restaurant = _restaurant_from_value(_pick(request.data, "restaurantId", "restaurant_id"))
-        description = str(_pick(request.data, "description", default=f"Redeemed {points} loyalty points") or "").strip()
-        with transaction.atomic():
-            customer = Customer.objects.select_for_update().get(pk=customer.pk)
+        form = RedemptionInput(data=request.data)
+        form.is_valid(raise_exception=True)
+        data = form.validated_data
+        restaurant = crm_restaurant(request)
+        customer = get_object_or_404(Customer.objects.select_for_update().filter(
+            pk__in=crm_customers(restaurant).values('pk')), pk=data['customerId'])
+        points = data['points']
+        entry = LoyaltyTransaction.objects.filter(request_id=data['requestId']).first()
+        if entry:
+            if (entry.customer_id != customer.pk or entry.restaurant_id != restaurant.pk or
+                    entry.points != -points or entry.description != data['description']):
+                return Response({'detail': 'Request ID already used.'}, status=409)
+        else:
+            if customer.loyalty_points < points:
+                return Response({'detail': 'Insufficient points.'}, status=400)
             customer.loyalty_points -= points
-            customer.save(update_fields=["loyalty_points", "updated_at"])
+            customer.save(update_fields=['loyalty_points', 'updated_at'])
             entry = LoyaltyTransaction.objects.create(
-                customer=customer,
-                restaurant=restaurant,
-                restaurant_name=restaurant.resturent_name if restaurant else None,
-                points=-points,
-                type="redeem",
-                description=description,
-            )
-        discount_value = (Decimal(points) / Decimal("100")) * Decimal("5")
-        return Response(
-            {
-                "customer": _customer_payload(customer),
-                "transaction": _loyalty_transaction_payload(entry),
-                "discountValue": str(discount_value.quantize(Decimal("0.01"))),
-            },
-            status=status.HTTP_200_OK,
-        )
+                request_id=data['requestId'], customer=customer, restaurant=restaurant,
+                restaurant_name=restaurant.resturent_name, points=-points, type='redeem', description=data['description'])
+        return Response({'transaction': _loyalty_transaction_payload(entry),
+                         'discountValue': str((Decimal(points) / 20).quantize(Decimal('0.01')))})
 
 
 class LoyaltyHistoryAPIView(APIView):
+    permission_classes = [IsAuthenticated, IsOwnerRole]
+
+    def get(self, request, customer_id):
+        restaurant = crm_restaurant(request)
+        customer = get_object_or_404(crm_customers(restaurant), pk=customer_id)
+        entries = LoyaltyTransaction.objects.filter(customer=customer, restaurant=restaurant)
+        return Response([_loyalty_transaction_payload(entry) for entry in entries])
+
+
+def game_location(request):
+    from .qr_access import guest_session_for, qr_restaurants
+    session = guest_session_for(request)
+    requested = request.data.get('restaurantId') or request.data.get('restaurant_id')
+    if (not session or session.device.action != 'active' or
+            (requested and str(requested) != str(session.device.restaurant_id)) or
+            not qr_restaurants().filter(pk=session.device.restaurant_id).exists()):
+        raise PermissionDenied('Open this restaurant’s table session first.')
+    return session.device.restaurant
+
+
+class PlayerRegistration(APIView):
     permission_classes = [AllowAny]
     authentication_classes = []
 
-    def get(self, request, customer_id):
-        ensure_customer_intelligence_schema()
-        customer = get_object_or_404(Customer, pk=customer_id)
-        entries = LoyaltyTransaction.objects.filter(customer=customer).order_by("-created_at")
-        return Response([_loyalty_transaction_payload(entry) for entry in entries], status=status.HTTP_200_OK)
+    @transaction.atomic
+    def post(self, request):
+        restaurant = game_location(request)
+        name = serializers.CharField(max_length=100).run_validation(request.data.get('name'))
+        phone = serializers.RegexField(r'^[+()0-9 .-]{8,32}$').run_validation(request.data.get('phone'))
+        customer, _ = lookup_or_create_customer(phone, name, restaurant, visit=False)
+        return Response({'id': customer.pk})
 
 
 class GameScoreAPIView(APIView):
@@ -382,7 +479,9 @@ class GameScoreAPIView(APIView):
         phone = str(_pick(request.data, "phone", default="") or "").strip()
         score_value = max(0, _points(_pick(request.data, "score", default=0)))
         game_type = str(_pick(request.data, "gameType", "game_type", default="snake") or "snake").strip() or "snake"
-        restaurant = _restaurant_from_value(_pick(request.data, "restaurantId", "restaurant_id"))
+        restaurant = game_location(request)
+        if not 0 < score_value <= 2147483647 or len(game_type) > 30 or len(player_name) > 100 or len(phone) > 32:
+            return Response({'detail': 'Check the player and score.'}, status=400)
 
         with transaction.atomic():
             score = GameScore.objects.create(
@@ -393,7 +492,7 @@ class GameScoreAPIView(APIView):
                 restaurant=restaurant,
             )
             if phone and len(phone) >= 8:
-                customer, _ = lookup_or_create_customer(phone, player_name, restaurant)
+                customer, _ = lookup_or_create_customer(phone, player_name, restaurant, visit=False)
                 score.customer = customer
                 score.save(update_fields=["customer"])
                 bonus_points = 10 + min(50, (score_value // 100) * 5)
@@ -405,7 +504,7 @@ class GameScoreAPIView(APIView):
                     transaction_type="earn_game",
                 )
 
-        return Response(_game_score_payload(score), status=status.HTTP_201_CREATED)
+        return Response(_game_score_payload(score, include_contact=True), status=status.HTTP_201_CREATED)
 
 
 class GameLeaderboardAPIView(APIView):
@@ -415,6 +514,9 @@ class GameLeaderboardAPIView(APIView):
     def get(self, request):
         ensure_customer_intelligence_schema()
         queryset = GameScore.objects.select_related("customer", "restaurant").order_by("-score", "-created_at")
+        location = request.query_params.get('restaurantId')
+        if location:
+            queryset = queryset.filter(restaurant_id=serializers.IntegerField(min_value=1).run_validation(location))
         game_type = request.query_params.get("gameType") or request.query_params.get("game_type")
         if game_type:
             queryset = queryset.filter(game_type=game_type)

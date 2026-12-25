@@ -15,6 +15,8 @@ const steps: Array<{ id: OrderStage; label: string }> = [
   { id: "Served", label: "Served" },
 ];
 
+const stationLabels = { pending: "Pending", preparing: "Preparing", ready: "Ready" };
+
 const parseMoney = (value: string | number | undefined): number => {
   if (typeof value === "number") return Number.isFinite(value) ? value : 0;
   if (typeof value === "string") {
@@ -81,6 +83,13 @@ export const OrderCard = ({ order, isNew = false, isCashPending = false }: Order
         </p>
       </div>
 
+      {order.stationTickets && order.stationTickets.length > 1 && backendStatus !== "awaiting_payment" && (
+        <div className="flex flex-wrap gap-2 border-b border-border px-4 py-2">
+          {order.stationTickets.map((ticket) => <span key={ticket.id} className="rounded-full bg-secondary px-2 py-1 text-xs">
+            {ticket.stationLabel} · {stationLabels[ticket.status]}
+          </span>)}
+        </div>
+      )}
       <div className="px-4 py-3 space-y-2">
         {items.map((item, idx) => {
           const quantity = Number(item.quantity || 0);
@@ -124,7 +133,7 @@ export const OrderCard = ({ order, isNew = false, isCashPending = false }: Order
           <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[#0055FE]" />
           <div className="min-w-0">
             <p className="text-xs font-semibold text-[#0055FE]">Staff will collect your cash payment</p>
-            <p className="mt-0.5 text-[10px] text-blue-400">Please stay seated — staff will come to you</p>
+            <p className="mt-0.5 text-[10px] text-blue-400">Please stay seated, staff will come to you</p>
           </div>
           <span className="ml-auto shrink-0 text-xs font-bold text-[#0055FE]">
             {fmt(remainingAmount > 0.001 ? remainingAmount : total)}

@@ -1,10 +1,10 @@
 import { useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { format, startOfMonth } from "date-fns";
 import { Building2, DollarSign, Eye, Globe, MapPin, PauseCircle, TrendingUp, UserPlus, X } from "lucide-react";
-import toast from "react-hot-toast";
+
 import axiosInstance from "../../lib/axios";
-import { cachedGet } from "@/lib/requestCache";
+
 
 interface RegisteredRestaurant {
   id: string;
@@ -16,6 +16,7 @@ interface RegisteredRestaurant {
   phone: string;
   email?: string;
   logoUrl?: string;
+  amount: number; frequency: string; currency: string;
   package: string;
   status: "active" | "on_hold" | "inactive";
   qrCodes: number;
@@ -25,19 +26,6 @@ interface RegisteredRestaurant {
 }
 
 type CountryFilter = "all" | "UAE" | "UK";
-
-const CITY_OPTIONS: Record<Exclude<CountryFilter, "all">, string[]> = {
-  UAE: ["Dubai", "Abu Dhabi", "Sharjah", "Ajman"],
-  UK: ["Manchester", "London", "Birmingham", "Leeds"],
-};
-
-const SEEDED_RESTAURANTS: RegisteredRestaurant[] = [
-  { id: "rest-001", name: "The Golden Fork", region: "UAE", location: "Dubai Mall, Level 2", city: "Dubai", country: "UAE", phone: "+971 4 123 4567", email: "contact@goldenfork.ae", package: "Professional", status: "active", qrCodes: 15, tableCount: 12, paymentProcessor: "stripe", createdAt: "2026-01-10T20:39:25.775Z" },
-  { id: "rest-002", name: "Spice Route Kitchen", region: "UAE", location: "JBR Walk", city: "Dubai", country: "UAE", phone: "+971 4 234 5678", email: "info@spiceroute.ae", package: "Enterprise", status: "active", qrCodes: 20, tableCount: 18, paymentProcessor: "stripe", createdAt: "2026-02-08T15:20:00.000Z" },
-  { id: "rest-003", name: "The Corniche Cafe", region: "UAE", location: "Corniche Road", city: "Abu Dhabi", country: "UAE", phone: "+971 2 567 8901", email: "info@corniche.ae", package: "Starter", status: "on_hold", qrCodes: 12, tableCount: 10, paymentProcessor: "checkout", createdAt: "2026-03-25T09:15:00.000Z" },
-  { id: "rest-004", name: "London Spice House", region: "UK", location: "Oxford Street", city: "London", country: "UK", phone: "+44 20 7123 4567", email: "hello@londonspice.uk", package: "Enterprise", status: "active", qrCodes: 18, tableCount: 14, paymentProcessor: "stripe", createdAt: "2026-04-15T14:30:00.000Z" },
-  { id: "rest-005", name: "Manchester Grill", region: "UK", location: "Deansgate", city: "Manchester", country: "UK", phone: "+44 161 555 1020", email: "bookings@manchestergrill.uk", package: "Growth", status: "active", qrCodes: 16, tableCount: 12, paymentProcessor: "payme", createdAt: "2026-05-10T12:00:00.000Z" },
-];
 
 const normalizeRestaurant = (restaurant: any): RegisteredRestaurant => {
   const region = String(restaurant?.region ?? restaurant?.country ?? "UAE").toUpperCase().includes("UK") ? "UK" : "UAE";
@@ -51,6 +39,7 @@ const normalizeRestaurant = (restaurant: any): RegisteredRestaurant => {
     phone: String(restaurant?.phone ?? restaurant?.phone_number ?? ""),
     email: restaurant?.email ?? undefined,
     logoUrl: restaurant?.logoUrl ?? restaurant?.logo_url ?? restaurant?.image ?? undefined,
+    amount: Number(restaurant.amount || 0), currency: restaurant.currency, frequency: restaurant.frequency,
     package: String(restaurant?.package ?? restaurant?.plan ?? "Starter"),
     status: restaurant?.status === "on_hold" || restaurant?.status === "hold" ? "on_hold" : restaurant?.status === "inactive" ? "inactive" : "active",
     qrCodes: Number(restaurant?.qrCodes ?? restaurant?.qr_codes ?? 10) || 10,
@@ -60,15 +49,7 @@ const normalizeRestaurant = (restaurant: any): RegisteredRestaurant => {
   };
 };
 
-const money = (value: number) => `AED ${Math.round(value).toLocaleString("en-GB")}`;
 const flag = (country: string) => country === "UK" || country === "United Kingdom" ? "🇬🇧" : "🇦🇪";
-const planFee = (plan: string) => {
-  const label = plan.toLowerCase();
-  if (label.includes("multi")) return 2199;
-  if (label.includes("enterprise")) return 999;
-  if (label.includes("professional") || label.includes("growth") || label.includes("pro")) return 799;
-  return 299;
-};
 const packageClass = (value: string) => {
   const label = value.toLowerCase();
   if (label.includes("starter") || label.includes("standard")) return "bg-[#F0F9FF] text-[#0EA5E9]";
@@ -78,24 +59,19 @@ const packageClass = (value: string) => {
 const statusClass = (status: string) => status === "active" ? "bg-[#ECFDF5] text-[#059669]" : status === "on_hold" ? "bg-[#FFFBEB] text-[#D97706]" : "bg-[#FEF2F2] text-[#DC2626]";
 
 const ScreenSuperAdminDashboard = () => {
-  const queryClient = useQueryClient();
+
   const [country, setCountry] = useState<CountryFilter>("all");
   const [city, setCity] = useState("all");
   const [selected, setSelected] = useState<RegisteredRestaurant | null>(null);
   const [hoveredPoint, setHoveredPoint] = useState<number | null>(null);
 
-  const { data: restaurants = [] } = useQuery<RegisteredRestaurant[]>({
-    queryKey: ["registered-restaurants"],
+  const { data: restaurants = [], isPending, isError } = useQuery<RegisteredRestaurant[]>({
+    queryKey: ["operations","dashboard"],
+    staleTime: 0,
     queryFn: async () => {
-      try {
-        const response = await cachedGet("/owners/registered-restaurants/", undefined, { ttlMs: 60_000 });
-        const payload = Array.isArray(response.data) ? response.data : [];
-        return payload.length ? payload.map(normalizeRestaurant) : SEEDED_RESTAURANTS;
-      } catch {
-        return SEEDED_RESTAURANTS;
-      }
-    },
-    initialData: SEEDED_RESTAURANTS,
+      const {data}=await axiosInstance.get("/owners/administration/");
+      return data.licences.map(row => normalizeRestaurant({...row,status:row.accountStatus}));
+    }
   });
 
   const filteredRestaurants = useMemo(() => restaurants.filter((r) => {
@@ -108,11 +84,17 @@ const ScreenSuperAdminDashboard = () => {
     const now = new Date();
     const monthStart = startOfMonth(now);
     const active = filteredRestaurants.filter((r) => r.status === "active");
+    const totals = new Map<string,number>();
+    for (const row of active) {
+      if (!row.amount || row.frequency==="one_time") continue;
+      const months=row.frequency==="annual"?12:row.frequency==="quarterly"?3:1;
+      totals.set(row.currency,(totals.get(row.currency)??0)+row.amount/months);
+    }
     return {
       total: filteredRestaurants.length,
       active: active.length,
       onHold: filteredRestaurants.filter((r) => r.status === "on_hold").length,
-      mrr: active.reduce((sum, r) => sum + planFee(r.package), 0),
+      mrr: [...totals].map(([currency,sum])=>currency+" "+sum.toFixed(2)).join(" / ")||"—",
       countries: new Set(filteredRestaurants.map((r) => r.region || r.country)).size,
       newThisMonth: filteredRestaurants.filter((r) => new Date(r.createdAt) >= monthStart).length,
     };
@@ -133,17 +115,9 @@ const ScreenSuperAdminDashboard = () => {
   }, [filteredRestaurants]);
 
   const chart = useMemo(() => buildChart(chartData), [chartData]);
-  const cities = country === "all" ? [] : CITY_OPTIONS[country];
-
-  const seedRestaurants = async () => {
-    try {
-      await axiosInstance.post("/api/seed-restaurants");
-      queryClient.invalidateQueries({ queryKey: ["registered-restaurants"] });
-      toast.success("Sample restaurants loaded");
-    } catch {
-      toast.error("Could not seed sample restaurants");
-    }
-  };
+  const cities = [...new Set(restaurants.filter(r=>r.region===country && r.city).map(r=>r.city))].sort();
+  if (isPending) return <p>Loading restaurants…</p>;
+  if (isError) return <p role="alert">Could not load restaurant data.</p>;
 
   return (
     <div className="space-y-6 animate-fadeIn font-inter">
@@ -159,13 +133,13 @@ const ScreenSuperAdminDashboard = () => {
         </div>
       </div>
 
-      {restaurants.length === 0 && <div className="flex flex-col gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 sm:flex-row sm:items-center sm:justify-between"><div><h3 className="font-semibold text-amber-900">No restaurants found</h3><p className="text-sm text-amber-700">Add sample data to verify Super Admin dashboard charts and tables.</p></div><button onClick={seedRestaurants} className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-amber-600">Add Sample Data</button></div>}
+      {!restaurants.length && <p>No restaurants yet.</p>}
 
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3 xl:grid-cols-6">
         <Kpi label="Total Restaurants" value={stats.total.toLocaleString()} helper="Filtered subscribers" icon={Building2} tone="blue" />
         <Kpi label="Active" value={stats.active.toLocaleString()} helper="Status active" icon={TrendingUp} tone="green" />
         <Kpi label="On Hold" value={stats.onHold.toLocaleString()} helper="Paused accounts" icon={PauseCircle} tone="amber" />
-        <Kpi label="Total MRR" value={money(stats.mrr)} helper="Active plans only" icon={DollarSign} tone="violet" />
+        <Kpi label="Total MRR" value={stats.mrr} helper="Projected from active accounts" icon={DollarSign} tone="violet" />
         <Kpi label="Total Countries" value={stats.countries.toLocaleString()} helper="Current filter" icon={Globe} tone="cyan" />
         <Kpi label="New This Month" value={stats.newThisMonth.toLocaleString()} helper="Current month" icon={UserPlus} tone="blue2" />
       </div>
@@ -178,7 +152,7 @@ const ScreenSuperAdminDashboard = () => {
             {chart.ticks.map((tick) => <g key={tick.value}><line x1={chart.pad.left} x2={chart.width - chart.pad.right} y1={tick.y} y2={tick.y} stroke="#e2e8f0" strokeDasharray="4 4" /><text x={chart.pad.left - 6} y={tick.y + 4} textAnchor="end" className="fill-slate-400 text-[10px]">{tick.value}</text></g>)}
             <path d={chart.areaPath} fill="url(#subscriberArea)" />
             <path d={chart.linePath} fill="none" stroke="#0055FE" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            {chart.points.map((p, index) => <g key={p.label} onMouseEnter={() => setHoveredPoint(index)}><circle cx={p.x} cy={p.y} r="10" fill="transparent" /><circle cx={p.x} cy={p.y} r={hoveredPoint === index ? 5 : 3.5} fill="#0055FE" className="transition-all" /><text x={p.x} y={chart.height - 12} textAnchor="middle" className="fill-slate-500 text-[11px] font-medium">{p.label}</text>{hoveredPoint === index && <Tooltip x={Math.min(Math.max(p.x - 56, 8), chart.width - 120)} y={Math.max(p.y - 52, 8)} label={`${p.label} — ${p.count} new restaurants`} />}</g>)}
+            {chart.points.map((p, index) => <g key={p.label} onMouseEnter={() => setHoveredPoint(index)}><circle cx={p.x} cy={p.y} r="10" fill="transparent" /><circle cx={p.x} cy={p.y} r={hoveredPoint === index ? 5 : 3.5} fill="#0055FE" className="transition-all" /><text x={p.x} y={chart.height - 12} textAnchor="middle" className="fill-slate-500 text-[11px] font-medium">{p.label}</text>{hoveredPoint === index && <Tooltip x={Math.min(Math.max(p.x - 56, 8), chart.width - 120)} y={Math.max(p.y - 52, 8)} label={`${p.label}, ${p.count} new restaurants`} />}</g>)}
           </svg>
         </div>
       </div>
@@ -231,10 +205,7 @@ function RestaurantCard({ restaurant, onView }: { restaurant: RegisteredRestaura
 }
 
 function RestaurantDrawer({ restaurant, onClose }: { restaurant: RegisteredRestaurant; onClose: () => void }) {
-  const revenue = planFee(restaurant.package) * 12;
-  const ordersToday = Math.max(restaurant.tableCount * 3, 0);
-  const monthlyOrders = ordersToday * 24;
-  return <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/40 backdrop-blur-sm"><aside className="h-full w-full max-w-xs overflow-y-auto bg-white shadow-2xl"><div className="flex items-start justify-between border-b border-slate-100 p-5"><div><h3 className="text-lg font-bold text-slate-900">{restaurant.name}</h3><p className="mt-1 flex items-center gap-1 text-xs text-slate-500"><MapPin size={13} />{restaurant.location || restaurant.city}</p></div><button onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={16} /></button></div><div className="space-y-5 p-5"><div className="flex gap-2"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${packageClass(restaurant.package)}`}>{restaurant.package}</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusClass(restaurant.status)}`}>{restaurant.status === "on_hold" ? "On Hold" : restaurant.status}</span></div><section><p className="mb-3 text-[11px] font-bold uppercase tracking-wide text-slate-400">Metrics</p><Detail label="Total Revenue" value={money(revenue)} /><Detail label="Orders Today" value={ordersToday.toLocaleString()} /><Detail label="Orders This Month" value={monthlyOrders.toLocaleString()} /><Detail label="AOV" value={money(monthlyOrders ? revenue / monthlyOrders : 0)} /><Detail label="Total Reservations" value={(restaurant.tableCount * 8).toLocaleString()} /><Detail label="Active Tables" value={restaurant.tableCount.toLocaleString()} /><Detail label="QR Codes Assigned" value={restaurant.qrCodes.toLocaleString()} /></section><section><p className="mb-3 text-[11px] font-bold uppercase tracking-wide text-slate-400">Details</p><Detail label="Member Since" value={format(new Date(restaurant.createdAt), "dd MMM yyyy")} /><Detail label="Country" value={`${flag(restaurant.region || restaurant.country)} ${restaurant.region || restaurant.country}`} /><Detail label="Payment Processor" value={restaurant.paymentProcessor || "—"} /></section></div></aside></div>;
+  return <div className="fixed inset-0 z-[65] flex justify-end bg-slate-950/40 backdrop-blur-sm"><aside className="h-full w-full max-w-xs overflow-y-auto bg-white shadow-2xl"><div className="flex items-start justify-between border-b border-slate-100 p-5"><div><h3 className="text-lg font-bold text-slate-900">{restaurant.name}</h3><p className="mt-1 flex items-center gap-1 text-xs text-slate-500"><MapPin size={13} />{restaurant.location || restaurant.city}</p></div><button onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={16} /></button></div><div className="space-y-5 p-5"><div className="flex gap-2"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${packageClass(restaurant.package)}`}>{restaurant.package}</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusClass(restaurant.status)}`}>{restaurant.status === "on_hold" ? "On Hold" : restaurant.status}</span></div><section><p className="mb-3 text-[11px] font-bold uppercase tracking-wide text-slate-400">Metrics</p><Detail label="Billing amount" value={restaurant.currency+" "+restaurant.amount.toFixed(2)} /><Detail label="Frequency" value={restaurant.frequency.replace("_"," ")} /><Detail label="Configured tables" value={restaurant.tableCount.toLocaleString()} /><Detail label="QR Codes Assigned" value={restaurant.qrCodes.toLocaleString()} /></section><section><p className="mb-3 text-[11px] font-bold uppercase tracking-wide text-slate-400">Details</p><Detail label="Member Since" value={format(new Date(restaurant.createdAt), "dd MMM yyyy")} /><Detail label="Country" value={`${flag(restaurant.region || restaurant.country)} ${restaurant.region || restaurant.country}`} /><Detail label="Payment Processor" value={restaurant.paymentProcessor || "—"} /></section></div></aside></div>;
 }
 
 function Detail({ label, value }: { label: string; value: string }) {

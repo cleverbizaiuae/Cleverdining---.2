@@ -33,7 +33,24 @@ router.register('payments', PaymentAdminViewSet, basename='admin-payments')
 from restaurant.views import BusinessDayViewSet
 router.register('business-days', BusinessDayViewSet, basename='business-days')
 
+from .location_reports import LocationPerformanceView
+
+from .operations import Administration, GroupWorkspace, GroupTeam
+from payment.adjustments import AdjustmentReview
+from payment.reversals import ReversalReview
+
 urlpatterns = [
+    path('adjustments/', AdjustmentReview.as_view(http_method_names=['get'])),
+    path('adjustments/<int:pk>/', AdjustmentReview.as_view(http_method_names=['post'])),
+    path('administration/', Administration.as_view(http_method_names=['get'])),
+    path('administration/<str:section>/<str:key>/', Administration.as_view(http_method_names=['put'])),
+    path('group/', GroupWorkspace.as_view(http_method_names=['get','post','patch'])),
+    path('group/locations/<int:pk>/', GroupWorkspace.as_view(http_method_names=['patch','delete'])),
+    path('group/team/', GroupTeam.as_view(http_method_names=['post','patch','delete'])),
+    path('group/team/<int:pk>/', GroupTeam.as_view(http_method_names=['post','patch','delete'])),
+    path('refunds/', ReversalReview.as_view(http_method_names=['get'])),
+    path('refunds/<int:pk>/', ReversalReview.as_view(http_method_names=['post'])),
+    path('location-performance/', LocationPerformanceView.as_view(), name='location-performance'),
     # BULLETPROOF device endpoints - MUST BE BEFORE router.urls to intercept
     path('devices/', SimpleDeviceListView.as_view(), name='simple-device-list'),
     path('devices/stats/', SimpleDeviceStatsView.as_view(), name='device-stats'),

@@ -1,5 +1,6 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router";
+import { CASHIER_DASHBOARD_PATHS, getStaffLoginPath, MANAGER_DASHBOARD_BASES, MANAGER_DASHBOARD_PATHS, STAFF_LOGIN_PATHS } from "./lib/auth";
 
 // ─── Lightweight inline spinner (no external dependency) ────────────────
 const PageLoader = () => (
@@ -11,6 +12,58 @@ const PageLoader = () => (
     }} />
     <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
   </div>
+);
+
+type ProtectedRouteProps = {
+  children: ReactNode;
+  allowedRoles?: string[];
+  superAdmin?: boolean;
+};
+
+const tokenIsCurrent = (token: string | null) => {
+  if (!token) return false;
+  try {
+    const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return !payload.exp || Number(payload.exp) * 1000 > Date.now();
+  } catch {
+    return false;
+  }
+};
+
+const storedRole = () => {
+  try {
+    const user = JSON.parse(localStorage.getItem("userInfo") || "{}");
+    return String(user?.role || user?.user?.role || localStorage.getItem("role") || "").toLowerCase();
+  } catch {
+    return String(localStorage.getItem("role") || "").toLowerCase();
+  }
+};
+
+const ProtectedRoute = ({ children, allowedRoles, superAdmin = false }: ProtectedRouteProps) => {
+  if (superAdmin) {
+    const token = localStorage.getItem("superAdminToken");
+    return localStorage.getItem("superAdminAuth") === "true" && tokenIsCurrent(token)
+      ? children
+      : <Navigate to="/superadmin/login" replace />;
+  }
+
+  const token = localStorage.getItem("accessToken");
+  if (!tokenIsCurrent(token)) return <Navigate to={getStaffLoginPath()} replace />;
+  if (allowedRoles?.length && !allowedRoles.includes(storedRole())) {
+    const role = storedRole();
+    if (role === "cashier") return <Navigate to={CASHIER_DASHBOARD_PATHS[getStaffLoginPath().startsWith("/ts/") ? "ts" : "qr"]} replace />;
+    const fallback = role === "bartender" ? "/ts/stationadmindashboard/orders" : role === "chef" ? "/chefadmindashboard" : role === "staff" ? "/staffadmindashboard" : "/restaurant";
+    return <Navigate to={fallback} replace />;
+  }
+  return children;
+};
+
+const ProtectedRestaurantRuntime = ({ roles }: { roles: string[] }) => (
+  <ProtectedRoute allowedRoles={roles}>
+    <Suspense fallback={<PageLoader />}>
+      <RestaurantRuntime />
+    </Suspense>
+  </ProtectedRoute>
 );
 
 // ─── Lazy‑loaded page components (code‑split per route) ──────────────
@@ -29,6 +82,11 @@ const ScreenTermsCondition = lazy(() => import("./pages/authentication/screen_te
 // Layouts
 const AuthLayout = lazy(() => import("./pages/authentication/layout"));
 const RestaurantRuntime = lazy(() => import("./pages/restaurant/RestaurantRuntime"));
+const TableServiceKds = lazy(() => import("./pages/restaurant/TableServiceKds"));
+const InventoryWorkspace = lazy(() => import("./pages/restaurant/InventoryWorkspace"));
+const RecipesWorkspace = lazy(() => import("./pages/restaurant/RecipesWorkspace"));
+const TableServiceWorkspace = lazy(() => import("./pages/restaurant/TableServiceWorkspace"));
+const CashierWorkspace = lazy(() => import("./pages/restaurant/CashierWorkspace"));
 
 // Restaurant pages
 const ScreenRestaurantDashboard = lazy(() => import("./pages/restaurant/screen_restaurant_dashboard"));
@@ -41,6 +99,7 @@ const Payments = lazy(() => import("./pages/restaurant/Payments").then(m => ({ d
 const ScreenRestaurantReviews = lazy(() => import("./pages/restaurant/screen_restaurant_reviews"));
 const ScreenRestaurantUpsell = lazy(() => import("./pages/restaurant/screen_restaurant_upsell"));
 const ScreenRestaurantLeads = lazy(() => import("./pages/restaurant/screen_restaurant_leads"));
+const ScreenRestaurantCrm = lazy(() => import("./pages/restaurant/screen_restaurant_crm"));
 
 // Chef pages
 const ScreenChefDashboard = lazy(() => import("./pages/chef/screen_chef_dashboard"));
@@ -59,7 +118,9 @@ const SuperAdminLayout = lazy(() => import("./pages/super-admin/SuperAdminLayout
 const ScreenSuperAdminDashboard = lazy(() => import("./pages/super-admin/ScreenSuperAdminDashboard"));
 const ScreenSuperAdminManagement = lazy(() => import("./pages/super-admin/ScreenSuperAdminManagement"));
 const ScreenSuperAdminCrm = lazy(() => import("./pages/super-admin/ScreenSuperAdminCrm"));
-const ScreenSuperAdminMultiLocation = lazy(() => import("./pages/super-admin/ScreenSuperAdminMultiLocation"));
+const Administration = lazy(() => import("./pages/operations/Administration"));
+const Locations = lazy(() => import("./pages/operations/Locations"));
+const Refunds = lazy(() => import("./pages/operations/Refunds"));
 const ScreenSuperAdminIntegrations = lazy(() => import("./pages/super-admin/ScreenSuperAdminIntegrations"));
 
 // Admin pages
@@ -72,14 +133,7 @@ const ScreenAdminFaq = lazy(() => import("./pages/super-admin/screen_admin_faq")
 
 // Multi-location owner pages
 const MultiLocationLayout = lazy(() => import("./pages/multilocation/layout"));
-const ScreenMultiLocationDashboard = lazy(() => import("./pages/multilocation/screen_multilocation_dashboard"));
 const ScreenMultiLocationReports = lazy(() => import("./pages/multilocation/screen_multilocation_reports"));
-const ScreenMultiLocationLocations = lazy(() => import("./pages/multilocation/screen_multilocation_locations"));
-const ScreenMultiLocationLocationDetail = lazy(
-  () => import("./pages/multilocation/screen_multilocation_location_detail")
-);
-const ScreenMultiLocationStaff = lazy(() => import("./pages/multilocation/screen_multilocation_staff"));
-const ScreenMultiLocationActivity = lazy(() => import("./pages/multilocation/screen_multilocation_activity"));
 const ScreenMultiLocationBranding = lazy(() => import("./pages/multilocation/screen_multilocation_branding"));
 
 function App() {
@@ -110,33 +164,58 @@ function App() {
 
       {/* Super Admin Dashboard */}
       <Route path="/superadmin" element={
-        <Suspense fallback={<PageLoader />}>
-          <SuperAdminLayout />
-        </Suspense>
+        <ProtectedRoute superAdmin>
+          <Suspense fallback={<PageLoader />}>
+            <SuperAdminLayout />
+          </Suspense>
+        </ProtectedRoute>
       }>
         <Route index element={<ScreenSuperAdminDashboard />} />
         <Route path="management" element={<ScreenSuperAdminManagement />} />
         <Route path="crm" element={<ScreenSuperAdminCrm />} />
-        <Route path="multi-location" element={<ScreenSuperAdminMultiLocation />} />
+        <Route path="multi-location" element={<Administration section="groups" />} />
+        {(["packages","licences","settings"] as const).map(section=><Route key={section} path={section} element={<Administration key={section} section={section}/>}/>)}
         <Route path="integrations" element={<ScreenSuperAdminIntegrations />} />
         <Route path="register-restaurant" element={<ScreenAdminRegister />} />
       </Route>
 
-      <Route path="login" element={
+      {["/login", "/adminlogin", "/admin-login", STAFF_LOGIN_PATHS.qr].map((path) => (
+        <Route key={path} path={path} element={
+          <Suspense fallback={<PageLoader />}>
+            <ScreenAdminLogin />
+          </Suspense>
+        } />
+      ))}
+      <Route path={STAFF_LOGIN_PATHS["table-service"]} element={
         <Suspense fallback={<PageLoader />}>
-          <ScreenAdminLogin />
+          <ScreenAdminLogin portal="table-service" />
         </Suspense>
       } />
-      <Route path="adminlogin" element={
-        <Suspense fallback={<PageLoader />}>
-          <ScreenAdminLogin />
-        </Suspense>
-      } />
-      <Route path="admin-login" element={
-        <Suspense fallback={<PageLoader />}>
-          <ScreenAdminLogin />
-        </Suspense>
-      } />
+      <Route path="/qr-cashier/login" element={<Suspense fallback={<PageLoader />}><ScreenAdminLogin cashier /></Suspense>} />
+      <Route path="/qr-cashier" element={<Navigate to={CASHIER_DASHBOARD_PATHS.qr} replace />} />
+      {(["ts", "qr"] as const).map((portal) => (
+        <Route key={portal} path={CASHIER_DASHBOARD_PATHS[portal]} element={
+          <ProtectedRoute allowedRoles={["cashier"]}><Suspense fallback={<PageLoader />}><CashierWorkspace key={portal} portal={portal} /></Suspense></ProtectedRoute>
+        } />
+      ))}
+      <Route path="/ts/staffadmindashboard/floor" element={<ProtectedRoute allowedRoles={["staff"]}><Suspense fallback={<PageLoader />}><TableServiceWorkspace /></Suspense></ProtectedRoute>} />
+      <Route path="/ts/staffadmindashboard" element={<Navigate to="/ts/staffadmindashboard/floor" replace />} />
+      <Route path="/ts/staffadmindashboard/orders" element={<ProtectedRoute allowedRoles={["staff"]}><Suspense fallback={<PageLoader />}><TableServiceWorkspace ordersOnly /></Suspense></ProtectedRoute>} />
+      <Route path={`${MANAGER_DASHBOARD_PATHS.ts}/floor`} element={<ProtectedRoute allowedRoles={["manager", "owner"]}><Suspense fallback={<PageLoader />}><TableServiceWorkspace /></Suspense></ProtectedRoute>} />
+      <Route path={`${MANAGER_DASHBOARD_PATHS.ts}/orders`} element={<ProtectedRoute allowedRoles={["manager", "owner"]}><Suspense fallback={<PageLoader />}><TableServiceWorkspace ordersOnly /></Suspense></ProtectedRoute>} />
+      {(["ts", "qr"] as const).flatMap((portal) => (["manager", "chef"] as const).map((role) => {
+        const allowed = role === "manager" ? ["owner", "manager"] : ["chef"];
+        const base = `/${portal}/${role}admindashboard`;
+        return [
+          <Route key={`${base}/inventory`} path={`${base}/inventory`} element={<ProtectedRoute allowedRoles={allowed}><Suspense fallback={<PageLoader />}><InventoryWorkspace portal={portal} /></Suspense></ProtectedRoute>} />,
+          <Route key={`${base}/recipes`} path={`${base}/recipes`} element={<ProtectedRoute allowedRoles={allowed}><Suspense fallback={<PageLoader />}><RecipesWorkspace portal={portal} /></Suspense></ProtectedRoute>} />,
+        ];
+      }))}
+      <Route path="/qr/chefadmindashboard/orders" element={<ProtectedRoute allowedRoles={["chef"]}><Suspense fallback={<PageLoader />}><TableServiceKds qr /></Suspense></ProtectedRoute>} />
+      <Route path="/qr/stationadmindashboard/orders" element={<ProtectedRoute allowedRoles={["bartender"]}><Suspense fallback={<PageLoader />}><TableServiceKds qr /></Suspense></ProtectedRoute>} />
+      <Route path="/ts/chefadmindashboard" element={<ProtectedRoute allowedRoles={["chef"]}><Suspense fallback={<PageLoader />}><TableServiceKds /></Suspense></ProtectedRoute>} />
+      <Route path="/ts/chefadmindashboard/orders" element={<ProtectedRoute allowedRoles={["chef"]}><Suspense fallback={<PageLoader />}><TableServiceKds /></Suspense></ProtectedRoute>} />
+      <Route path="/ts/stationadmindashboard/orders" element={<ProtectedRoute allowedRoles={["bartender"]}><Suspense fallback={<PageLoader />}><TableServiceKds /></Suspense></ProtectedRoute>} />
       <Route path="forgot-password" element={
         <Suspense fallback={<PageLoader />}>
           <ScreenForgotPassword />
@@ -163,112 +242,55 @@ function App() {
 
       {/* Staff screens */}
       <Route path="/staff" element={
-        <Suspense fallback={<PageLoader />}>
-          <RestaurantRuntime />
-        </Suspense>
+        <ProtectedRestaurantRuntime roles={["staff"]} />
       }>
         <Route index={true} element={<ScreenRestaurantDashboard />} />
         <Route path="orders" element={<ScreenRestaurantOrderList />} />
         <Route path="reservations" element={<ScreenRestaurantReservations />} />
         <Route path="messages" element={<ScreenRestaurantChat />} />
-        <Route path="management" element={<ScreenRestaurantManagement />} />
-        <Route path="devices" element={<ScreenRestaurantDevices />} />
-        <Route path="payments" element={<Payments />} />
-        <Route path="reviews" element={<ScreenRestaurantReviews />} />
       </Route>
 
       {/* Chef screens */}
       <Route path="/chef" element={
-        <Suspense fallback={<PageLoader />}>
-          <RestaurantRuntime />
-        </Suspense>
+        <ProtectedRestaurantRuntime roles={["chef"]} />
       }>
         <Route index={true} element={<ScreenChefDashboard />} />
         <Route path="orders" element={<ScreenChefOrderList />} />
         <Route path="messages" element={<ScreenChefChat />} />
       </Route>
 
-      {/* Restaurant screens */}
-      <Route path="/restaurant" element={
-        <Suspense fallback={<PageLoader />}>
-          <RestaurantRuntime />
-        </Suspense>
-      }>
-        <Route index={true} element={<ScreenRestaurantDashboard />} />
-        <Route path="orders" element={<ScreenRestaurantOrderList />} />
-        <Route path="reservations" element={<ScreenRestaurantReservations />} />
-        <Route path="management" element={<ScreenRestaurantManagement />} />
-        <Route path="devices" element={<ScreenRestaurantDevices />} />
-        <Route path="payments" element={<Payments />} />
-        <Route path="reviews" element={<ScreenRestaurantReviews />} />
-        <Route path="messages" element={<ScreenRestaurantChat />} />
-        <Route path="ai-upsell" element={<ScreenRestaurantUpsell />} />
-        <Route path="upsell" element={<ScreenRestaurantUpsell />} />
-        <Route path="branding" element={<ScreenMultiLocationBranding />} />
-        <Route path="crm" element={<Navigate to="/restaurant" replace />} />
-        <Route path="leads" element={<ScreenRestaurantLeads />} />
-      </Route>
-
-      {/* Manager Dashboard (alias workspace path) */}
-      <Route path="/manageradmindashboard" element={
-        <Suspense fallback={<PageLoader />}>
-          <RestaurantRuntime />
-        </Suspense>
-      }>
-        <Route index={true} element={<ScreenRestaurantDashboard />} />
-        <Route path="orders" element={<ScreenRestaurantOrderList />} />
-        <Route path="reservations" element={<ScreenRestaurantReservations />} />
-        <Route path="management" element={<ScreenRestaurantManagement />} />
-        <Route path="devices" element={<ScreenRestaurantDevices />} />
-        <Route path="payments" element={<Payments />} />
-        <Route path="reviews" element={<ScreenRestaurantReviews />} />
-        <Route path="messages" element={<ScreenRestaurantChat />} />
-        <Route path="ai-upsell" element={<ScreenRestaurantUpsell />} />
-        <Route path="upsell" element={<ScreenRestaurantUpsell />} />
-        <Route path="branding" element={<ScreenMultiLocationBranding />} />
-        <Route path="crm" element={<Navigate to="/manageradmindashboard" replace />} />
-        <Route path="leads" element={<ScreenRestaurantLeads />} />
-      </Route>
-
-      {/* Legacy admin dashboard alias used by older links/docs */}
-      <Route path="/admindashboard" element={
-        <Suspense fallback={<PageLoader />}>
-          <RestaurantRuntime />
-        </Suspense>
-      }>
-        <Route index={true} element={<ScreenRestaurantDashboard />} />
-        <Route path="orders" element={<ScreenRestaurantOrderList />} />
-        <Route path="reservations" element={<ScreenRestaurantReservations />} />
-        <Route path="management" element={<ScreenRestaurantManagement />} />
-        <Route path="devices" element={<ScreenRestaurantDevices />} />
-        <Route path="payments" element={<Payments />} />
-        <Route path="reviews" element={<ScreenRestaurantReviews />} />
-        <Route path="messages" element={<ScreenRestaurantChat />} />
-        <Route path="ai-upsell" element={<ScreenRestaurantUpsell />} />
-        <Route path="upsell" element={<ScreenRestaurantUpsell />} />
-        <Route path="branding" element={<ScreenMultiLocationBranding />} />
-        <Route path="crm" element={<Navigate to="/admindashboard" replace />} />
-        <Route path="leads" element={<ScreenRestaurantLeads />} />
-      </Route>
+      {MANAGER_DASHBOARD_BASES.map((basePath) => (
+        <Route key={basePath} path={basePath} element={<ProtectedRestaurantRuntime roles={["owner", "manager"]} />}>
+          <Route index element={<ScreenRestaurantDashboard />} />
+          {basePath !== MANAGER_DASHBOARD_PATHS.ts && <Route path="orders" element={<ScreenRestaurantOrderList />} />}
+          <Route path="reservations" element={<ScreenRestaurantReservations />} />
+          <Route path="management" element={<ScreenRestaurantManagement />} />
+          <Route path="devices" element={<ScreenRestaurantDevices />} />
+          <Route path="refunds" element={<Refunds />} />
+          <Route path="payments" element={<Payments />} />
+          <Route path="reviews" element={<ScreenRestaurantReviews />} />
+          <Route path="messages" element={<ScreenRestaurantChat />} />
+          <Route path="ai-upsell" element={<ScreenRestaurantUpsell />} />
+          <Route path="upsell" element={<ScreenRestaurantUpsell />} />
+          <Route path="branding" element={<ScreenMultiLocationBranding />} />
+          <Route path="crm" element={<ScreenRestaurantCrm />} />
+          <Route path="leads" element={<ScreenRestaurantLeads />} />
+        </Route>
+      ))}
 
       {/* Staff Dashboard */}
       <Route path="/staffadmindashboard" element={
-        <Suspense fallback={<PageLoader />}>
-          <RestaurantRuntime />
-        </Suspense>
+        <ProtectedRestaurantRuntime roles={["staff"]} />
       }>
         <Route index={true} element={<ScreenRestaurantOrderList />} />
         <Route path="orders" element={<ScreenRestaurantOrderList />} />
         <Route path="reservations" element={<ScreenRestaurantReservations />} />
         <Route path="messages" element={<ScreenRestaurantChat />} />
-        <Route path="reviews" element={<ScreenRestaurantReviews />} />
       </Route>
 
       {/* Chef Dashboard */}
       <Route path="/chefadmindashboard" element={
-        <Suspense fallback={<PageLoader />}>
-          <RestaurantRuntime />
-        </Suspense>
+        <ProtectedRestaurantRuntime roles={["chef"]} />
       }>
         <Route index={true} element={<ScreenRestaurantOrderList />} />
         <Route path="orders" element={<ScreenRestaurantOrderList />} />
@@ -277,9 +299,11 @@ function App() {
 
       {/* Admin screens */}
       <Route path="/admin" element={
-        <Suspense fallback={<PageLoader />}>
-          <AdminRuntime />
-        </Suspense>
+        <ProtectedRoute allowedRoles={["admin"]}>
+          <Suspense fallback={<PageLoader />}>
+            <AdminRuntime />
+          </Suspense>
+        </ProtectedRoute>
       }>
         <Route index={true} element={<ScreenAdminDashboard />} />
         <Route path="management" element={<ScreenAdminManagement />} />
@@ -289,19 +313,16 @@ function App() {
       </Route>
 
       {/* Multi-location owner workspace */}
-      <Route path="/multilocation" element={
-        <Suspense fallback={<PageLoader />}>
-          <MultiLocationLayout />
-        </Suspense>
+      {["/multilocation", "/staff-multilocation"].map(prefix=><Route key={prefix} path={prefix} element={
+        <ProtectedRoute allowedRoles={["owner", "manager"]}>
+          <Suspense fallback={<PageLoader />}><MultiLocationLayout /></Suspense>
+        </ProtectedRoute>
       }>
-        <Route index={true} element={<ScreenMultiLocationDashboard />} />
+        <Route index element={<Locations />} />
         <Route path="reports" element={<ScreenMultiLocationReports />} />
-        <Route path="locations" element={<ScreenMultiLocationLocations />} />
-        <Route path="locations/:locationId" element={<ScreenMultiLocationLocationDetail />} />
-        <Route path="staff" element={<ScreenMultiLocationStaff />} />
-        <Route path="activity" element={<ScreenMultiLocationActivity />} />
-        <Route path="branding" element={<ScreenMultiLocationBranding />} />
-      </Route>
+        {["locations","locations/:locationId","staff","activity","branding"].map(path=>
+          <Route key={path} path={path} element={<Locations key={path} />}/>)}
+      </Route>)}
     </Routes>
   );
 }

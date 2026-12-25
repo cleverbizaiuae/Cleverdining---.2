@@ -163,7 +163,7 @@ function PlayerSetup({ onComplete }: { onComplete: (player: PlayerSession) => vo
 
           <div>
             <label className="mb-1.5 block text-xs font-bold uppercase tracking-widest text-gray-400">
-              Phone Number <span className="font-normal normal-case text-gray-600">— optional</span>
+              Phone Number<span className="font-normal normal-case text-gray-600">, optional</span>
             </label>
             <div className="relative">
               <Phone className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-500" strokeWidth={1.8} />

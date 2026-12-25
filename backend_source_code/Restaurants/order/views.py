@@ -1,11 +1,13 @@
 from rest_framework import generics, status,filters
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
-from rest_framework import generics, status,filters, permissions
+from rest_framework import generics, status, filters, permissions, serializers
 from rest_framework.views import APIView
 from .pagination import TenPerPagePagination
-from .models import Order, Cart, CartItem
-from device.models import GuestSession
+from .models import Order, Cart, CartItem, QrStationTicket, QrTicketTransition
+from device.models import Device, GuestSession, Reservation
+from django.db import transaction
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework import viewsets
 from rest_framework.decorators import action
 from .serializers import OrderCreateSerializerFixed, OrderDetailSerializer
@@ -15,6 +17,7 @@ from django.utils.timezone import now
 from django.db.models import Sum, Count, Q
 from calendar import month_name
 from restaurant.models import BrandConfig, Restaurant
+from restaurant.inventory_stock import deduct_served
 from accounts.models import ChefStaff
 from asgiref.sync import async_to_sync
 # date 
@@ -94,6 +97,19 @@ def _block_unpaid_kitchen_release(order, new_status):
     return None
 
 
+def _block_immutable_order_update(order, new_status):
+    """Completed orders and fully-paid delivered orders are final records."""
+    if str(new_status or "").lower() == str(order.status or "").lower():
+        return None
+    _, _, remaining = _order_payment_totals(order)
+    if order.status == "completed" or (order.status == "delivered" and remaining <= Decimal("0.001")):
+        return Response(
+            {"error": "A delivered and paid order cannot be changed or cancelled."},
+            status=status.HTTP_409_CONFLICT,
+        )
+    return None
+
+
 def _cancel_pending_payments(order):
     """Retire pending payment attempts when their order is cancelled."""
     from payment.models import Payment
@@ -124,150 +140,76 @@ class OrderCreateAPIView(generics.CreateAPIView):
     serializer_class = OrderCreateSerializerFixed
     permission_classes = [permissions.AllowAny]
 
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), 'include_stations': True}
+
     def create(self, request, *args, **kwargs):
-        # Production safety: self-heal legacy DBs missing `order_order.notes`
         ensure_order_notes_column()
         ensure_payment_schema()
-        # Override create to return full OrderDetailSerializer data (including ID)
-        serializer = self.get_serializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        self.perform_create(serializer)
-        
-        # At this point, perform_create has saved the instance and set self.created_instance (if we modified it to do so)
-        # OR we can just rely on the fact that perform_create calls save().
-        # But wait, perform_create in this class is custom and computes data.
-        # Let's check perform_create above. 
-        # It creates the order and returns nothing.
-        # But we can capture the created instance if we modify perform_create or just duplicate logic here.
-        # Cleaner approach: The custom perform_create does the heavy lifting.
-        # But standard perform_create returns nothing.
-        # So we need to capture the instance.
-        
-        # Let's MODIFY perform_create to return the instance or store it on 'self'.
-        # Actually, let's just implement the logic in 'create' and remove 'perform_create' to avoid confusion?
-        # NO, perform_create is called by mixing, but we are overriding create, so we can define the flow.
-        
-        # Let's copy the logic from perform_create into create.
-        
-        session_token = self.request.headers.get('X-Guest-Session-Token')
-        if not session_token:
-            session_token = self.request.data.get('guest_session_token')
-        if not session_token:
-            session_token = self.request.query_params.get('guest_token')
+        token = (request.headers.get('X-Guest-Session-Token') or request.data.get('guest_session_token')
+                 or request.query_params.get('guest_token'))
+        session = GuestSession.objects.filter(session_token=token, is_active=True).select_related('device').first() if token else None
+        if not session:
+            raise ValidationError('Invalid or expired session. Please scan the QR code again.')
 
-        if not session_token:
-            dbg_headers = list(self.request.headers.keys())
-            dbg_data = list(self.request.data.keys())
-            dbg_query = list(self.request.query_params.keys())
-            from rest_framework.exceptions import ValidationError
-            raise ValidationError(f"DEBUG CHECK v4: Token Missing. H:{dbg_headers} B:{dbg_data} Q:{dbg_query}")
+        with transaction.atomic():
+            restaurant = Restaurant.objects.select_for_update().get(pk=session.device.restaurant_id)
+            device = Device.objects.select_for_update().get(pk=session.device_id)
+            session = GuestSession.objects.select_for_update().get(pk=session.pk)
+            if not session.is_active or (session.expires_at and session.expires_at <= now()):
+                raise ValidationError('Invalid or expired session. Please scan the QR code again.')
+            if restaurant.status != 'active' or restaurant.ordering_mode == Restaurant.OrderingMode.STAFF:
+                raise PermissionDenied('Please ask your server to place your order.')
+            for field, expected in (('restaurant', restaurant.pk), ('device', device.pk), ('table_id', device.pk)):
+                supplied = request.data.get(field)
+                if supplied is not None and str(supplied) != str(expected):
+                    raise PermissionDenied('Your guest session does not belong to the requested table.')
+            request_id = request.data.get('request_id')
+            if request_id is not None:
+                request_id = serializers.UUIDField().run_validation(request_id)
+                existing = Order.objects.filter(guest_session=session, guest_request_id=request_id).first()
+                if existing:
+                    return Response(OrderDetailSerializer(existing, context=self.get_serializer_context()).data, status=status.HTTP_200_OK)
+            if device.action != 'active':
+                raise PermissionDenied('This table is unavailable. Please ask a team member for help.')
 
-        try:
-            # Resilient lookup: try active first, fall back to most recent
-            session = GuestSession.objects.filter(session_token=session_token).order_by('-is_active', '-created_at').first()
-            if not session:
-                from rest_framework.exceptions import ValidationError
-                raise ValidationError("Invalid or expired session. Please scan the QR code again.")
-        except Exception:
-            from rest_framework.exceptions import ValidationError
-            raise ValidationError("Invalid or expired session. Please scan the QR code again.")
+            current_time = now()
+            if Reservation.objects.filter(device=device, reservation_time__lte=current_time,
+                                          status__in=['hold', 'pending', 'confirmed', 'extended']).filter(
+                Q(end_time__isnull=True) | Q(end_time__gt=current_time),
+            ).exists():
+                return Response({'error': 'This table is currently reserved. Please ask a team member to seat you before ordering.',
+                                 'code': 'table_reserved'}, status=status.HTTP_409_CONFLICT)
 
-        # Strict Table Isolation Check
-        request_table_id = self.request.data.get('table_id')
-        if request_table_id and str(request_table_id) != str(session.device.id):
-             from rest_framework.exceptions import PermissionDenied
-             raise PermissionDenied(detail={
-                 'error': 'table_mismatch',
-                 'message': 'Your session does not belong to the requested table.'
-             })
+            serializer = self.get_serializer(data=request.data)
+            serializer.is_valid(raise_exception=True)
+            from restaurant.models import BusinessDay
+            day = BusinessDay.objects.filter(restaurant=restaurant, is_active=True).last()
+            if day is None:
+                day = BusinessDay.objects.create(restaurant=restaurant, is_active=True)
+            pay_before_order = BrandConfig.objects.filter(restaurant=restaurant, pay_before_order=True).exists()
+            order = serializer.save(device=device, restaurant=restaurant, guest_session=session, business_day=day,
+                                    guest_request_id=request_id, status='awaiting_payment' if pay_before_order else 'pending')
+            if str(request.data.get('payment_method') or 'card').strip().lower() == 'cash':
+                from payment.services import PaymentService
+                PaymentService.create_payment(order=order, success_url='', cancel_url='', provider='cash',
+                                              amount=order.total_price, created_by='pre_order')
+                order.refresh_from_db()
 
-        device = session.device
-        restaurant = device.restaurant
-        
-        # --- BUSINESS DAY LOGIC ---
-        from restaurant.models import BusinessDay
-        business_day = BusinessDay.objects.filter(restaurant=restaurant, is_active=True).last()
-        
-        # Auto-open logic (if missing)
-        # "Logic to Open/Close day (manual or auto?). *assumption: Auto-create on first order*"
-        # Actually simplest to just CREATE one if none exists?
-        # But we only want ONE active day.
-        if not business_day:
-            business_day = BusinessDay.objects.create(restaurant=restaurant, is_active=True)
+            Cart.objects.filter(guest_session=session).delete()
+            data = OrderDetailSerializer(order, context=self.get_serializer_context()).data
+            transaction.on_commit(lambda: self.publish_order(order, data, pay_before_order), robust=True)
+        return Response(data, status=status.HTTP_201_CREATED)
 
-        # Save via serializer
-        order = serializer.save(device=device, restaurant=restaurant, guest_session=session, business_day=business_day)
+    @staticmethod
+    def publish_order(order, data, pay_before_order):
+        if not pay_before_order:
+            async_to_sync(channel_layer.group_send)(f'restaurant_{order.restaurant_id}', {'type': 'order_created', 'order': data})
+        async_to_sync(channel_layer.group_send)(f'session_{order.guest_session_id}', {
+            'type': 'order_status_update', 'order_id': order.pk, 'status': order.status, 'order': data,
+            'session_id': order.guest_session_id,
+        })
 
-        payment_method = str(self.request.data.get('payment_method') or 'card').strip().lower()
-        try:
-            pay_before_order = bool(restaurant.brand_config.pay_before_order)
-        except BrandConfig.DoesNotExist:
-            pay_before_order = False
-
-        # Every pay-before order stays outside the kitchen until the selected
-        # payment method is actually confirmed, including cash.
-        requires_payment_before_release = pay_before_order
-        if requires_payment_before_release:
-            order.status = 'awaiting_payment'
-            order.save(update_fields=['status', 'updated_time'])
-
-        if payment_method == 'cash':
-            from payment.services import PaymentService
-
-            PaymentService.create_payment(
-                order=order,
-                success_url='',
-                cancel_url='',
-                provider='cash',
-                amount=order.total_price,
-                created_by='pre_order',
-            )
-            order.refresh_from_db()
-        
-        # Serialize Response
-        headers = self.get_success_headers(serializer.data)
-        data = OrderDetailSerializer(order).data
-        
-        # Do not send unpaid pre-orders to the kitchen. Payment verification
-        # emits the order update after moving the order to pending.
-        if not requires_payment_before_release:
-            try:
-                async_to_sync(channel_layer.group_send)(
-                    f"restaurant_{order.restaurant.id}",
-                    {
-                        "type": "order_created",
-                        "order": data
-                    }
-                )
-            except Exception as e:
-                print(f"Error sending restaurant notification: {e}")
-        
-        if order.guest_session:
-            try:
-                async_to_sync(channel_layer.group_send)(
-                    f"session_{order.guest_session.id}",
-                    {
-                        "type": "order_status_update", 
-                        "order_id": order.id,
-                        "status": order.status,
-                        "order": data
-                    }
-                )
-            except Exception as e:
-                 print(f"Error sending guest notification: {e}")
-
-            # CLEAR CART after successful order placement
-            try:
-                # Assuming One Cart per Session
-                deleted_count, _ = Cart.objects.filter(guest_session=order.guest_session).delete()
-                print(f"DEBUG_CART: Deleted {deleted_count} carts for session {order.guest_session.id}")
-            except Exception as e:
-                print(f"Error clearing cart: {e}")
-        
-        return Response(data, status=status.HTTP_201_CREATED, headers=headers)
-
-    def perform_create(self, serializer):
-        pass # Deprecated by custom create() above
 
 
 class ConfirmCashPaymentAPIView(APIView):
@@ -359,7 +301,14 @@ class ConfirmCashPaymentAPIView(APIView):
         orders_to_update = [order]
         
         for o in orders_to_update:
-            o.status = 'pending' if was_awaiting_payment else 'delivered'
+            if was_awaiting_payment:
+                o.status = 'pending'
+            elif o.guest_session_id and o.guest_session.is_private:
+                if o.status == 'awaiting_cash':
+                    stations = set(o.station_tickets.values_list('status', flat=True))
+                    o.status = 'served' if stations == {'ready'} else 'preparing' if stations - {'pending'} else 'pending'
+            else:
+                o.status = 'delivered'
             o.amount_paid = o.total_price
             o.payment_status = 'paid'
             o.save(update_fields=['status', 'amount_paid', 'payment_status', 'updated_time'])
@@ -578,6 +527,9 @@ class MyOrdersAPIView(generics.ListAPIView):
     filter_backends = [filters.SearchFilter]
     search_fields = ['id', 'device__table_name']
 
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), 'include_stations': True}
+
     def get_queryset(self):
         ensure_order_notes_column()
         ensure_payment_schema()
@@ -586,7 +538,7 @@ class MyOrdersAPIView(generics.ListAPIView):
         base_qs = Order.objects.select_related(
             'device', 'restaurant', 'guest_session', 'bill'
         ).prefetch_related(
-            'order_items__item', 'payments'
+            'order_items__item', 'payments', 'station_tickets'
         )
         
         if user.is_authenticated:
@@ -626,6 +578,9 @@ class MySingleOrderAPIView(generics.RetrieveAPIView):
     serializer_class = OrderDetailSerializer
     permission_classes = [permissions.AllowAny]
     lookup_field = 'pk' 
+
+    def get_serializer_context(self):
+        return {**super().get_serializer_context(), 'include_stations': True}
 
     def get_queryset(self):
         ensure_order_notes_column()
@@ -677,10 +632,11 @@ class OwnerRestaurantOrdersAPIView(generics.ListAPIView):
             if role == 'owner':
                 queryset = base_qs.filter(restaurant__owner=user)
             elif role in ['manager', 'staff', 'chef']:
-                restaurant_ids = ChefStaff.objects.filter(
-                    user=user, 
-                    action='accepted'
-                ).values_list('restaurant_id', flat=True)
+                restaurant_ids = (
+                    ChefStaff.objects.filter(user=user)
+                    .exclude(action='hold')
+                    .values_list('restaurant_id', flat=True)
+                )
                 queryset = base_qs.filter(restaurant_id__in=restaurant_ids)
             else:
                 queryset = Order.objects.none()
@@ -743,6 +699,42 @@ class OwnerRestaurantOrdersAPIView(generics.ListAPIView):
 
 
 
+@transaction.atomic
+def _set_order_status(order, new_status, actor, legacy_kitchen=False):
+    # Re-read after locking so concurrent station changes and staff requests
+    # cannot validate a stale order before writing its stock movements.
+    order = Order.objects.select_for_update().get(pk=order.pk)
+    for guard in (_block_unpaid_completion, _block_unpaid_kitchen_release, _block_immutable_order_update):
+        blocked = guard(order, new_status)
+        if blocked is not None:
+            return order, blocked
+
+    previous_status = order.status
+    order.status = new_status
+    if new_status == 'cancelled':
+        _cancel_pending_payments(order)
+    order.save(update_fields=['status', 'payment_status', 'updated_time'])
+    if new_status == 'delivered' and previous_status != 'delivered' and order.guest_session_id:
+        deduct_served(order, 'qr', actor)
+
+    station_status = QrStationTicket.Status
+    lane = {'pending': station_status.PENDING, 'preparing': station_status.PREPARING,
+            'served': station_status.READY}.get(new_status)
+    if legacy_kitchen and actor.role == 'chef' and lane:
+        ticket = order.station_tickets.filter(station_id='kitchen').exclude(status=lane).first()
+        if ticket:
+            previous = ticket.status
+            ticket.status = lane
+            if lane == station_status.PREPARING:
+                ticket.started_at = now()
+            elif lane == station_status.PENDING:
+                ticket.started_at = None
+            ticket.ready_at = now() if lane == station_status.READY else None
+            ticket.save(update_fields=['status', 'started_at', 'ready_at', 'updated_at'])
+            QrTicketTransition.objects.create(ticket=ticket, actor=actor, from_status=previous, to_status=lane)
+    return order, None
+
+
 class OwnerUpdateOrderStatusAPIView(APIView):
     permission_classes = [IsAuthenticated,IsOwnerChefOrStaff]
 
@@ -755,11 +747,11 @@ class OwnerUpdateOrderStatusAPIView(APIView):
             elif getattr(user, 'role', None) in ['manager', 'staff', 'chef']:
                 # Verify user belongs to the restaurant of the order
                 order = Order.objects.get(pk=pk)
-                has_access = ChefStaff.objects.filter(
-                    user=user, 
-                    restaurant=order.restaurant, 
-                    action='accepted'
-                ).exists()
+                has_access = (
+                    ChefStaff.objects.filter(user=user, restaurant=order.restaurant)
+                    .exclude(action='hold')
+                    .exists()
+                )
                 if not has_access:
                      return Response({"error": "Unauthorized access to this order"}, status=status.HTTP_403_FORBIDDEN)
             else:
@@ -771,30 +763,9 @@ class OwnerUpdateOrderStatusAPIView(APIView):
         if new_status not in dict(Order._meta.get_field('status').choices):
             return Response({"error": "Invalid status value"}, status=status.HTTP_400_BAD_REQUEST)
 
-        completion_block = _block_unpaid_completion(order, new_status)
-        if completion_block is not None:
-            return completion_block
-        release_block = _block_unpaid_kitchen_release(order, new_status)
-        if release_block is not None:
-            return release_block
-
-
-        
-        # Allow cancelling a completed order (Voiding)
-        if order.status == "completed" and new_status == "cancelled":
-             pass # Allow passing through to update
-        
-        # Allow re-marking as completed (Idempotent - checks payment/messages again)
-        elif order.status == "completed" and new_status == "completed":
-             pass 
-             
-        elif order.status == "completed":
-            return Response({"error": "Order is already completed/delivered."}, status=status.HTTP_400_BAD_REQUEST)
-
-        order.status = new_status
-        if new_status == "cancelled":
-            _cancel_pending_payments(order)
-        order.save(update_fields=['status', 'payment_status', 'updated_time'])
+        order, blocked = _set_order_status(order, new_status, user)
+        if blocked is not None:
+            return blocked
 
         import sys
         cl_backend = type(channel_layer).__name__
@@ -814,6 +785,8 @@ class OwnerUpdateOrderStatusAPIView(APIView):
                     'type': 'order_status_update',
                     'status': order.status,
                     'order_id': order.id,
+                    'device_id': order.device_id,
+                    'session_id': order.guest_session_id,
                 }
             )
         except Exception as e:
@@ -829,6 +802,8 @@ class OwnerUpdateOrderStatusAPIView(APIView):
                         'type': 'order_status_update',
                         'status': order.status,
                         'order_id': order.id,
+                        'device_id': order.device_id,
+                        'session_id': order.guest_session_id,
                     }
                 )
             except Exception as e:
@@ -869,10 +844,11 @@ class OwnerOrderDetailAPIView(generics.RetrieveAPIView):
         if getattr(user, 'role', None) == 'owner':
              return base_qs.filter(restaurant__owner=user)
         elif getattr(user, 'role', None) in ['manager', 'staff', 'chef']:
-             restaurant_ids = ChefStaff.objects.filter(
-                user=user, 
-                action='accepted'
-             ).values_list('restaurant_id', flat=True)
+             restaurant_ids = (
+                ChefStaff.objects.filter(user=user)
+                .exclude(action='hold')
+                .values_list('restaurant_id', flat=True)
+             )
              return base_qs.filter(restaurant_id__in=restaurant_ids)
         
         return Order.objects.none()
@@ -937,7 +913,9 @@ class ChefStaffOrdersAPIView(generics.ListAPIView):
                  return queryset.exclude(
                      Q(status='awaiting_payment') & ~Q(payment_status='pending_cash')
                  )
-             return queryset.exclude(status='awaiting_payment')
+             return queryset.exclude(status='awaiting_payment').exclude(
+                 Q(guest_session__is_private=True) | Q(station_tickets__station_id='bar'),
+             )
         
         print("DEBUG_ORDERS: Could not determine restaurant. Returning empty.")
         return Order.objects.none()
@@ -989,26 +967,19 @@ class ChefStaffUpdateOrderStatusAPIView(APIView):
         except Order.DoesNotExist:
             return Response({"detail": "Order not found"}, status=status.HTTP_404_NOT_FOUND)
 
-        is_chef = ChefStaff.objects.filter(user=user, restaurant=order.restaurant, action='accepted').exists()
+        is_chef = ChefStaff.objects.filter(user=user, restaurant=order.restaurant).exclude(action='hold').exists()
         if not is_chef:
             return Response({"detail": "You are not authorized to update this order."}, status=status.HTTP_403_FORBIDDEN)
+        if user.role == 'chef' and (
+            (order.guest_session_id and order.guest_session.is_private) or order.station_tickets.filter(station_id='bar').exists()
+        ):
+            raise PermissionDenied('Update QR tickets from the Kitchen station board.')
 
 
         
-        if order.status == "completed":
-            return Response({"detail": "Order already completed"}, status=status.HTTP_400_BAD_REQUEST)
-
-        completion_block = _block_unpaid_completion(order, new_status)
-        if completion_block is not None:
-            return completion_block
-        release_block = _block_unpaid_kitchen_release(order, new_status)
-        if release_block is not None:
-            return release_block
-
-        order.status = new_status
-        if new_status == "cancelled":
-            _cancel_pending_payments(order)
-        order.save(update_fields=['status', 'payment_status', 'updated_time'])
+        order, blocked = _set_order_status(order, new_status, user, legacy_kitchen=True)
+        if blocked is not None:
+            return blocked
 
         if order.status == "completed":
             ChatMessage.objects.filter(
@@ -1027,6 +998,8 @@ class ChefStaffUpdateOrderStatusAPIView(APIView):
                     'type': 'order_status_update',
                     'status': order.status,
                     'order_id': order.id,
+                    'device_id': order.device_id,
+                    'session_id': order.guest_session_id,
                 }
             )
         except Exception as e:
@@ -1042,6 +1015,8 @@ class ChefStaffUpdateOrderStatusAPIView(APIView):
                         'type': 'order_status_update',
                         'status': order.status,
                         'order_id': order.id,
+                        'device_id': order.device_id,
+                        'session_id': order.guest_session_id,
                     }
                 )
             except Exception as e:
@@ -1081,7 +1056,7 @@ class OrderAnalyticsAPIView(APIView):
                     restaurant_ids = list(Restaurant.objects.filter(owner=user).values_list('id', flat=True))
                 # 2. Staff/Manager check
                 elif getattr(user, 'role', '') in ['manager', 'staff', 'chef']:
-                    chef_staff = ChefStaff.objects.filter(user=user, action='accepted').first()
+                    chef_staff = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                     if chef_staff:
                         restaurant_ids = [chef_staff.restaurant_id]
                     elif hasattr(user, 'staff_profile') and user.staff_profile:
@@ -1138,7 +1113,9 @@ class OrderAnalyticsAPIView(APIView):
                 qs = Order.objects.filter(
                     restaurant_id__in=restaurant_ids,
                     created_time__range=[s_date, e_date]
-                ).filter(Q(status='completed') | Q(payment_status='paid'))
+                ).exclude(status='cancelled').filter(
+                    Q(payment_status='paid') | Q(status__in=['completed', 'delivered', 'served'])
+                )
 
                 # Aggregate by Time Unit
                 aggregated = (
@@ -1189,21 +1166,29 @@ class OrderAnalyticsAPIView(APIView):
             this_week_rev = Order.objects.filter(
                 restaurant_id__in=restaurant_ids, 
                 created_time__date__gte=start_week
-            ).filter(Q(status='completed') | Q(payment_status='paid')).aggregate(s=Sum('total_price'))['s'] or 0
+            ).exclude(status='cancelled').filter(
+                Q(payment_status='paid') | Q(status__in=['completed', 'delivered', 'served'])
+            ).aggregate(s=Sum('total_price'))['s'] or 0
             
             last_week_start = start_week - timedelta(days=7)
             last_week_end = start_week - timedelta(days=1)
             last_week_rev = Order.objects.filter(
                 restaurant_id__in=restaurant_ids, 
                 created_time__date__range=[last_week_start, last_week_end]
-            ).filter(Q(status='completed') | Q(payment_status='paid')).aggregate(s=Sum('total_price'))['s'] or 0
+            ).exclude(status='cancelled').filter(
+                Q(payment_status='paid') | Q(status__in=['completed', 'delivered', 'served'])
+            ).aggregate(s=Sum('total_price'))['s'] or 0
             
             growth = 0
             if last_week_rev > 0:
                 growth = ((this_week_rev - last_week_rev) / last_week_rev) * 100
 
             # Active staff count
-            active_staff = ChefStaff.objects.filter(restaurant_id__in=restaurant_ids, action='accepted').count()
+            active_staff = (
+                ChefStaff.objects.filter(restaurant_id__in=restaurant_ids)
+                .exclude(action='hold')
+                .count()
+            )
             
             return Response({
                 "status": {

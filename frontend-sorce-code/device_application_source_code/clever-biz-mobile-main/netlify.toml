@@ -50,6 +50,14 @@
   force = true
   headers = {X-From = "Netlify"}
 
+# Existing hashed assets are served normally. A missing asset receives a stable
+# network-recovery module instead of the SPA shell. This also repairs clients
+# that were already running an older app version before this fix was deployed.
+[[redirects]]
+  from = "/assets/*"
+  to = "/stale-asset-recovery.js"
+  status = 200
+
 # SPA fallback - redirect all other routes to index.html for client-side routing
 [[redirects]]
   from = "/*"
@@ -112,7 +120,12 @@
 [[headers]]
   for = "/sw.js"
   [headers.values]
-    Cache-Control = "public, max-age=0, must-revalidate"
+    Cache-Control = "no-cache, no-store, must-revalidate"
+
+[[headers]]
+  for = "/stale-asset-recovery.js"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
 
 # Manifest: short cache
 [[headers]]

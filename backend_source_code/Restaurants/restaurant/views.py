@@ -5,13 +5,16 @@ from rest_framework import status
 from rest_framework.views import APIView
 from rest_framework import serializers
 from .models import Restaurant, BrandConfig
+from .bar_access import bar_has_open_tickets, has_open_service_tickets, sync_bartender_access
+from decimal import Decimal
 from device.models import Device
 from category.models import Category
 from item.models import Item
 from django.core.cache import cache
 from django.db.models import Prefetch
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from accounts.models import User, ChefStaff
+from accounts.permissions import IsSuperAdmin
 from restaurant.region_config import resolve_region_defaults, get_region_config
 from .schema_guard import ensure_brand_config_schema
 # Create your views here.
@@ -90,16 +93,19 @@ def _get_restaurant_for_brand_request(request, for_write=False):
 
         if role in {"manager", "chef", "staff"}:
             if restaurant_id:
-                staff_link = ChefStaff.objects.filter(
-                    user=user,
-                    action="accepted",
-                    restaurant_id=restaurant_id,
-                ).select_related("restaurant").first()
+                staff_link = (
+                    ChefStaff.objects.filter(user=user, restaurant_id=restaurant_id)
+                    .exclude(action="hold")
+                    .select_related("restaurant")
+                    .first()
+                )
                 return staff_link.restaurant if staff_link else None
-            staff_link = ChefStaff.objects.filter(
-                user=user,
-                action="accepted",
-            ).select_related("restaurant").first()
+            staff_link = (
+                ChefStaff.objects.filter(user=user)
+                .exclude(action="hold")
+                .select_related("restaurant")
+                .first()
+            )
             return staff_link.restaurant if staff_link else None
 
         if role == "admin":
@@ -201,7 +207,7 @@ class BrandConfigAPIView(APIView):
             )
 
 class OwnerRegisterView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsSuperAdmin]
 
     def _pick(self, data, *keys, default=None):
         for key in keys:
@@ -244,6 +250,12 @@ class OwnerRegisterView(APIView):
                     'status': r.status or 'active',
                     'qrCodes': r.qr_codes,
                     'tableCount': r.table_count,
+                    'hasBar': r.has_bar,
+                    'barLabel': r.bar_label,
+                    'orderingMode': r.ordering_mode,
+                    'serviceChargePercent': str(r.service_charge_percent),
+                    'vatPercent': str(r.vat_percent),
+                    'pricesIncludeVat': r.prices_include_vat,
                     'paymentProcessor': r.payment_processor or 'stripe',
                     'subscriptionStart': r.subscription_start.isoformat() if r.subscription_start else None,
                     'subscriptionEnd': r.subscription_end.isoformat() if r.subscription_end else None,
@@ -255,17 +267,59 @@ class OwnerRegisterView(APIView):
             logger.error(f"Error listing restaurants: {str(e)}", exc_info=True)
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+    @transaction.atomic
     def patch(self, request, pk=None):
         """Update a restaurant for Super Admin (supports camelCase and snake_case payloads)."""
         import logging
         logger = logging.getLogger(__name__)
         try:
-            restaurant = Restaurant.objects.get(pk=pk)
+            restaurant = Restaurant.objects.select_for_update().get(pk=pk)
             data = request.data
+            previously_enabled = restaurant.has_bar
+
+            bar_key = next((key for key in ('hasBar', 'has_bar') if key in data), None)
+            if bar_key:
+                try:
+                    restaurant.has_bar = serializers.BooleanField().run_validation(data[bar_key])
+                except serializers.ValidationError as error:
+                    return Response({'hasBar': error.detail}, status=status.HTTP_400_BAD_REQUEST)
+                if previously_enabled and not restaurant.has_bar and bar_has_open_tickets(restaurant):
+                    return Response({'error': 'Serve or cancel open Bar tickets before turning Bar off.'}, status=status.HTTP_409_CONFLICT)
+
+            label_key = next((key for key in ('barLabel', 'bar_label') if key in data), None)
+            if label_key:
+                try:
+                    restaurant.bar_label = serializers.CharField(
+                        max_length=40, error_messages={'blank': 'Enter the bar or second station label.'},
+                    ).run_validation(data[label_key])
+                except serializers.ValidationError as error:
+                    return Response({'barLabel': error.detail}, status=status.HTTP_400_BAD_REQUEST)
+
+            if 'orderingMode' in data:
+                try:
+                    restaurant.ordering_mode = serializers.ChoiceField(choices=Restaurant.OrderingMode.choices).run_validation(data['orderingMode'])
+                except serializers.ValidationError as error:
+                    return Response({'orderingMode': error.detail}, status=status.HTTP_400_BAD_REQUEST)
+                if restaurant.ordering_mode == Restaurant.OrderingMode.QR and has_open_service_tickets(restaurant):
+                    return Response({'error': 'Serve or cancel open Table Service tickets before changing the ordering system.'}, status=status.HTTP_409_CONFLICT)
+
+            for key, field in (('serviceChargePercent', 'service_charge_percent'), ('vatPercent', 'vat_percent')):
+                if key in data:
+                    try:
+                        value = serializers.DecimalField(max_digits=5, decimal_places=2, min_value=Decimal('0'), max_value=Decimal('100')).run_validation(data[key])
+                    except serializers.ValidationError as error:
+                        return Response({key: error.detail}, status=status.HTTP_400_BAD_REQUEST)
+                    setattr(restaurant, field, value)
+            if 'pricesIncludeVat' in data:
+                try:
+                    restaurant.prices_include_vat = serializers.BooleanField().run_validation(data['pricesIncludeVat'])
+                except serializers.ValidationError as error:
+                    return Response({'pricesIncludeVat': error.detail}, status=status.HTTP_400_BAD_REQUEST)
 
             status_value = self._pick(data, 'status')
             package_value = self._pick(data, 'package')
             owner_password = self._pick(data, 'owner_password', 'ownerPassword')
+            location_value = self._pick(data, 'location')
             phone_value = self._pick(data, 'phone', 'phone_number')
             email_value = self._pick(data, 'email')
             city_value = self._pick(data, 'city')
@@ -292,6 +346,8 @@ class OwnerRegisterView(APIView):
                 restaurant.package = package_value
             if owner_password is not None:
                 restaurant.owner_password = owner_password
+            if location_value is not None:
+                restaurant.location = str(location_value).strip()
             if city_value is not None:
                 restaurant.city = str(city_value).strip()
             if country_value is not None:
@@ -344,20 +400,29 @@ class OwnerRegisterView(APIView):
                     owner.save(update_fields=['email'])
 
             restaurant.save()
+            if restaurant.has_bar != previously_enabled:
+                sync_bartender_access(restaurant)
             if processor_value is not None or default_provider_value is not None:
                 from payment.recovery import ensure_selected_payment_gateway
 
                 ensure_selected_payment_gateway(restaurant)
-            return Response({'message': 'Restaurant updated successfully'}, status=status.HTTP_200_OK)
+            return Response({
+                'message': 'Restaurant updated successfully', 'hasBar': restaurant.has_bar, 'barLabel': restaurant.bar_label,
+                'orderingMode': restaurant.ordering_mode,
+                'serviceChargePercent': str(restaurant.service_charge_percent), 'vatPercent': str(restaurant.vat_percent),
+                'pricesIncludeVat': restaurant.prices_include_vat,
+            })
         except Restaurant.DoesNotExist:
             return Response({'error': 'Restaurant not found'}, status=status.HTTP_404_NOT_FOUND)
         except (ValueError, TypeError):
+            transaction.set_rollback(True)
             return Response({'error': 'Invalid numeric values for qr/table counts'}, status=status.HTTP_400_BAD_REQUEST)
         except IntegrityError as e:
             if 'phone_number' in str(e):
                 return Response({'phone': ['This phone number is already registered.']}, status=status.HTTP_400_BAD_REQUEST)
             raise
         except Exception as e:
+            transaction.set_rollback(True)
             logger.error(f"Error updating restaurant: {str(e)}", exc_info=True)
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -650,7 +715,7 @@ class BusinessDayViewSet(viewsets.ModelViewSet):
         if getattr(user, 'role', '') == 'owner':
             restaurant = Restaurant.objects.filter(owner=user).first() # Simplify for now
         elif getattr(user, 'role', '') in ['manager', 'staff', 'chef']:
-             chef_staff = ChefStaff.objects.filter(user=user, action='accepted').first()
+             chef_staff = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
              if chef_staff:
                  restaurant = chef_staff.restaurant
 
@@ -693,8 +758,8 @@ class BusinessDayViewSet(viewsets.ModelViewSet):
         if user_role == 'owner':
             restaurant = Restaurant.objects.filter(owner=user).first()
         else:
-             cs = ChefStaff.objects.filter(user=user, action='accepted').first()
-             if cs and cs.role == 'manager':
+             cs = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
+             if cs:
                  restaurant = cs.restaurant
         
         if not restaurant:

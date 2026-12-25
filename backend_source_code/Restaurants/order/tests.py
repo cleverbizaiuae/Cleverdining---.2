@@ -46,6 +46,53 @@ from .upsell_views import (
 )
 
 
+class UpsellAuthorizationTests(TestCase):
+    def setUp(self):
+        self.owner = User.objects.create_user(
+            email="upsell-auth-owner@example.com",
+            username="Upsell Auth Owner",
+            password="test-password",
+            role="owner",
+        )
+        self.restaurant = Restaurant.objects.create(
+            resturent_name="Upsell Auth Restaurant",
+            location="Dubai",
+            phone_number="+971500007777",
+            owner=self.owner,
+        )
+        self.staff = User.objects.create_user(
+            email="upsell-auth-staff@example.com",
+            username="Upsell Auth Staff",
+            password="test-password",
+            role="staff",
+        )
+        ChefStaff.objects.create(
+            restaurant=self.restaurant,
+            user=self.staff,
+            action="active",
+        )
+
+    def test_staff_cannot_change_manager_upsell_settings(self):
+        client = APIClient()
+        client.force_authenticate(self.staff)
+
+        response = client.patch(
+            "/api/upsell/settings",
+            {"aggressiveness": "aggressive"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 403)
+
+    def test_staff_cannot_open_manager_upsell_analytics(self):
+        client = APIClient()
+        client.force_authenticate(self.staff)
+
+        response = client.get("/api/upsell/analytics")
+
+        self.assertEqual(response.status_code, 403)
+
+
 class PayBeforeOrderFlowTests(TestCase):
     def setUp(self):
         self.owner = User.objects.create_user(

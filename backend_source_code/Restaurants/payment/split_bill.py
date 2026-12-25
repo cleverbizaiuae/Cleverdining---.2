@@ -11,7 +11,7 @@ from order.models import Order
 from .models import OrderBill, OrderBillItem, Payment, PaymentAllocation
 
 TWO_PLACES = Decimal("0.01")
-PAYMENT_EPSILON = Decimal("0.01")
+PAYMENT_EPSILON = Decimal("0.00")
 
 
 def _to_decimal(value: Any) -> Decimal:
@@ -49,8 +49,8 @@ def _order_payment_status_from_bill(bill: OrderBill) -> str:
 def _sync_order_from_bill(order: Order, bill: OrderBill) -> None:
     order.amount_paid = min(_q(bill.total_amount), _q(bill.paid_amount))
     order.payment_status = _order_payment_status_from_bill(bill)
-    if bill.payment_status == "fully_paid" and order.status not in {"cancelled", "completed"}:
-        order.status = "pending" if order.status == "awaiting_payment" else "delivered"
+    if bill.payment_status == "fully_paid" and order.status in {"awaiting_payment", "awaiting_cash"}:
+        order.status = "pending" if order.status == "awaiting_payment" else "served"
         order.save(update_fields=["amount_paid", "payment_status", "status", "updated_time"])
         return
     order.save(update_fields=["amount_paid", "payment_status", "updated_time"])

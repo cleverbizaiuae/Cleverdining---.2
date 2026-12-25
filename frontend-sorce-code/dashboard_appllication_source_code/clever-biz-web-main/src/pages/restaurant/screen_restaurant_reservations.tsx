@@ -25,6 +25,7 @@ import {
   Search,
   Table2,
   Timer,
+  Trash2,
   Unlock,
   UserCheck,
   Users,
@@ -33,7 +34,7 @@ import {
   XCircle,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 
 type TabKey = "reservations" | "tables" | "history";
@@ -76,7 +77,18 @@ type Dialog360Settings = {
   displayNumber: string;
   channelId: string;
   callbackUrl: string;
+  webhookRegistered: boolean;
   verifyToken: string;
+};
+
+type ReservationSummary = {
+  total: number;
+  statusCounts: Record<string, number>;
+  sourceCounts: Record<string, number>;
+  averagePartySize: number;
+  busiestHours: Array<{ hour: number; count: number }>;
+  completed: number;
+  noShows: number;
 };
 
 const BRAND = "#0055FE";
@@ -263,6 +275,14 @@ const Dialog360StatusCard = ({
   };
 
   const saveSettings = async () => {
+    if (form.enabled && form.chatbotEnabled && !form.phoneNumberId.trim()) {
+      toast.error("Phone Number ID is required to enable WhatsApp reservations");
+      return;
+    }
+    if (form.enabled && form.chatbotEnabled && !form.apiKey.trim() && !settings?.configured) {
+      toast.error("360dialog API key is required to complete the first setup");
+      return;
+    }
     setSaving(true);
     try {
       const payload: Record<string, string | boolean> = {
@@ -274,12 +294,13 @@ const Dialog360StatusCard = ({
         displayNumber: form.displayNumber.trim(),
         channelId: form.channelId.trim(),
         verifyToken: form.verifyToken.trim(),
+        registerWebhook: form.enabled && form.chatbotEnabled,
       };
       if (form.apiKey.trim()) payload.apiKey = form.apiKey.trim();
       const response = await axiosInstance.patch("/owners/whatsapp/360dialog-settings/", payload);
       onSaved(response.data);
       setEditing(false);
-      toast.success("360dialog settings saved");
+      toast.success(response.data?.webhookRegistered ? "360dialog connected and webhook registered" : "360dialog settings saved");
     } catch (error: any) {
       toast.error(formatApiError(error?.response?.data, "Could not save 360dialog settings"));
     } finally {
@@ -289,13 +310,17 @@ const Dialog360StatusCard = ({
 
   const copyWebhook = async () => {
     if (!settings?.callbackUrl) return;
-    await navigator.clipboard?.writeText(settings.callbackUrl);
-    toast.success("360dialog webhook URL copied");
+    try {
+      await navigator.clipboard.writeText(settings.callbackUrl);
+      toast.success("360dialog webhook URL copied");
+    } catch {
+      toast.error("Clipboard unavailable. Select and copy the webhook URL.");
+    }
   };
 
   return (
     <div className="mb-6 rounded-2xl border border-emerald-100 bg-white p-4 shadow-sm">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+      <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
         <div className="flex gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
             <MessageCircle className="h-5 w-5" strokeWidth={1.8} />
@@ -326,7 +351,7 @@ const Dialog360StatusCard = ({
           </div>
         </div>
 
-        <div className="grid gap-2 text-xs text-slate-600 sm:grid-cols-2 lg:min-w-[520px]">
+        <div className="grid min-w-0 grid-cols-1 gap-2 text-xs text-slate-600 sm:grid-cols-2 xl:min-w-[480px]">
           <div className="rounded-xl bg-slate-50 p-3">
             <p className="font-semibold uppercase tracking-wide text-slate-400">WABA ID</p>
             <p className="mt-1 truncate font-medium text-slate-800">{settings?.wabaId || "Not set"}</p>
@@ -343,10 +368,13 @@ const Dialog360StatusCard = ({
             type="button"
             onClick={copyWebhook}
             disabled={!settings?.callbackUrl}
-            className="rounded-xl border border-slate-200 bg-white p-3 text-left transition-colors hover:border-emerald-200 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
+            className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 text-left transition-colors hover:border-emerald-200 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <p className="font-semibold uppercase tracking-wide text-slate-400">Webhook URL</p>
-            <p className="mt-1 truncate font-medium text-slate-800">{settings?.callbackUrl || "Unavailable"}</p>
+            <p className="mt-1 break-all font-medium text-slate-800 select-text">{settings?.callbackUrl || "Unavailable"}</p>
+            <p className={`mt-1 text-[10px] font-semibold ${settings?.webhookRegistered ? "text-emerald-600" : "text-amber-600"}`}>
+              {settings?.webhookRegistered ? "Registered with 360dialog" : "Not registered"}
+            </p>
           </button>
         </div>
       </div>
@@ -446,6 +474,26 @@ const makeDefaultCreateForm = (date: Date | null, mode: CreateMode): CreateReser
   };
 };
 
+const normalizeReservation = (reservation: any, devices: any[]) => {
+  const status = backendStatusToUi(reservation.status);
+  const source: SourceKey = reservation.source || reservation.bookingSource || reservation.source_type || "dashboard";
+  const tableId = Number(reservation.tableNo || reservation.device || 0);
+  const table = devices.find((device: any) => Number(device.id) === tableId);
+  return {
+    ...reservation,
+    statusKey: status,
+    sourceKey: sourceConfig[source] ? source : "dashboard",
+    tableId,
+    tableName: reservation.deviceName || reservation.device_name || reservation.tableName || reservation.tableNoName || table?.table_name || table?.name || `Table ${reservation.tableNo || "-"}`,
+    area: table?.region || table?.area || "Primary",
+    duration: reservation.duration || `${reservation.durationMinutes || reservation.duration_minutes || 90} min`,
+    occasion: reservation.occasion || "-",
+    seating: reservation.seating || "Standard",
+    createdAt: reservation.createdAt || reservation.created_at || reservation.reservationTime,
+    updatedAt: reservation.updatedAt || reservation.updated_at || reservation.reservationTime,
+  };
+};
+
 const ScreenRestaurantReservations = () => {
   const locale = getActiveRestaurantLocale();
   const timezone = getActiveRestaurantTimezone();
@@ -456,10 +504,8 @@ const ScreenRestaurantReservations = () => {
     reservationsCurrentPage,
     reservationsSearchQuery,
     reservationStatusReport,
-    allDevices,
     fetchReservations,
     fetchReservationStatusReport,
-    fetchAllDevices,
     fetchDeviceStats,
     updateDeviceStatus,
     setReservationsCurrentPage,
@@ -483,8 +529,24 @@ const ScreenRestaurantReservations = () => {
   const [historySource, setHistorySource] = useState("all");
   const [historyStart, setHistoryStart] = useState("");
   const [historyEnd, setHistoryEnd] = useState("");
+  const [reservationDevices, setReservationDevices] = useState<any[]>([]);
+  const [daySummary, setDaySummary] = useState<ReservationSummary | null>(null);
+  const [historyReservations, setHistoryReservations] = useState<any[]>([]);
+  const [historySummary, setHistorySummary] = useState<ReservationSummary | null>(null);
+  const [historyCount, setHistoryCount] = useState(0);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [debouncedHistorySearch, setDebouncedHistorySearch] = useState("");
   const [dialog360Settings, setDialog360Settings] = useState<Dialog360Settings | null>(null);
   const [dialog360Loading, setDialog360Loading] = useState(true);
+
+  const loadReservationDevices = useCallback(async () => {
+    try {
+      const response = await axiosInstance.get("/owners/devicesall/");
+      setReservationDevices(Array.isArray(response.data) ? response.data : response.data?.results || []);
+    } catch {
+      setReservationDevices([]);
+    }
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearchQuery(reservationsSearchQuery), 350);
@@ -498,12 +560,95 @@ const ScreenRestaurantReservations = () => {
   }, [reservationsCurrentPage, debouncedSearchQuery, selectedDate, fetchReservations, fetchReservationStatusReport]);
 
   useEffect(() => {
-    fetchAllDevices(1, "");
+    const refreshVisibleReservations = () => {
+      if (document.visibilityState !== "visible") return;
+      const dateString = selectedDate ? normaliseDateInput(selectedDate) : undefined;
+      fetchReservations(reservationsCurrentPage, debouncedSearchQuery, dateString);
+      fetchReservationStatusReport();
+    };
+
+    const interval = window.setInterval(refreshVisibleReservations, 15_000);
+    window.addEventListener("focus", refreshVisibleReservations);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshVisibleReservations);
+    };
+  }, [
+    debouncedSearchQuery,
+    fetchReservationStatusReport,
+    fetchReservations,
+    reservationsCurrentPage,
+    selectedDate,
+  ]);
+
+  useEffect(() => {
+    loadReservationDevices();
     fetchDeviceStats();
-  }, [fetchAllDevices, fetchDeviceStats]);
+  }, [fetchDeviceStats, loadReservationDevices]);
 
   useEffect(() => {
     let mounted = true;
+    const date = selectedDate ? normaliseDateInput(selectedDate) : undefined;
+    axiosInstance
+      .get(`${getReservationBase(userRole)}/summary/`, { params: { date } })
+      .then((response) => {
+        if (mounted) setDaySummary(response.data);
+      })
+      .catch(() => {
+        if (mounted) setDaySummary(null);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [reservations, selectedDate, userRole]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedHistorySearch(historySearch);
+      setHistoryPage(1);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [historySearch]);
+
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [historyStatus, historySource, historyStart, historyEnd]);
+
+  useEffect(() => {
+    if (tab !== "history") return;
+    let mounted = true;
+    const params: Record<string, string | number> = { page: historyPage, page_size: 10 };
+    if (debouncedHistorySearch) params.search = debouncedHistorySearch;
+    if (historyStatus !== "all") params.status = historyStatus;
+    if (historySource !== "all") params.source = historySource;
+    if (historyStart) params.start_date = historyStart;
+    if (historyEnd) params.end_date = historyEnd;
+
+    Promise.all([
+      axiosInstance.get(`${getReservationBase(userRole)}/`, { params }),
+      axiosInstance.get(`${getReservationBase(userRole)}/summary/`, { params }),
+    ])
+      .then(([historyResponse, summaryResponse]) => {
+        if (!mounted) return;
+        const payload = historyResponse.data;
+        setHistoryReservations(Array.isArray(payload) ? payload : payload?.results || []);
+        setHistoryCount(Array.isArray(payload) ? payload.length : Number(payload?.count || 0));
+        setHistorySummary(summaryResponse.data);
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setHistoryReservations([]);
+        setHistoryCount(0);
+        setHistorySummary(null);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [debouncedHistorySearch, historyEnd, historyPage, historySource, historyStart, historyStatus, reservations, tab, userRole]);
+
+  useEffect(() => {
+    let mounted = true;
+    if (userRole !== "owner" && userRole !== "manager") return;
     setDialog360Loading(true);
     axiosInstance
       .get("/owners/whatsapp/360dialog-settings/")
@@ -519,29 +664,11 @@ const ScreenRestaurantReservations = () => {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [userRole]);
 
   const normalizedReservations = useMemo(() => {
-    return (reservations || []).map((reservation: any) => {
-      const status = backendStatusToUi(reservation.status);
-      const source: SourceKey = reservation.source || reservation.bookingSource || reservation.source_type || "dashboard";
-      const tableId = Number(reservation.tableNo || reservation.device || 0);
-      const table = (allDevices || []).find((device: any) => Number(device.id) === tableId) as any;
-      return {
-        ...reservation,
-        statusKey: status,
-        sourceKey: sourceConfig[source] ? source : "dashboard",
-        tableId,
-        tableName: reservation.deviceName || reservation.device_name || reservation.tableName || reservation.tableNoName || table?.table_name || table?.name || `Table ${reservation.tableNo || "-"}`,
-        area: table?.region || table?.area || "Primary",
-        duration: reservation.duration || `${reservation.durationMinutes || reservation.duration_minutes || 90} min`,
-        occasion: reservation.occasion || "-",
-        seating: reservation.seating || "Standard",
-        createdAt: reservation.createdAt || reservation.created_at || reservation.reservationTime,
-        updatedAt: reservation.updatedAt || reservation.updated_at || reservation.reservationTime,
-      };
-    });
-  }, [allDevices, reservations]);
+    return (reservations || []).map((reservation: any) => normalizeReservation(reservation, reservationDevices));
+  }, [reservationDevices, reservations]);
 
   const filteredReservations = useMemo(() => {
     return normalizedReservations.filter((reservation) => {
@@ -550,10 +677,9 @@ const ScreenRestaurantReservations = () => {
     });
   }, [normalizedReservations, statusFilter]);
 
-  const todaysReservations = normalizedReservations;
   const counts = useMemo(() => {
     const base = {
-      all: normalizedReservations.length,
+      all: daySummary?.total ?? normalizedReservations.length,
       pending: 0,
       confirmed: 0,
       seated: 0,
@@ -562,22 +688,33 @@ const ScreenRestaurantReservations = () => {
       no_show: 0,
       whatsapp: 0,
     };
-    normalizedReservations.forEach((reservation) => {
-      const status = filterToStatus(reservation.statusKey);
-      if (status in base) base[status as keyof typeof base] += 1;
-      if (reservation.sourceKey === "whatsapp") base.whatsapp += 1;
-    });
+    if (daySummary) {
+      const statusCounts = daySummary.statusCounts || {};
+      base.pending = Number(statusCounts.pending || 0);
+      base.confirmed = Number(statusCounts.confirmed || 0);
+      base.seated = Number(statusCounts.seated || 0);
+      base.finished = Number(statusCounts.finished || 0);
+      base.cancelled = Number(statusCounts.cancelled || 0);
+      base.no_show = Number(statusCounts.no_show || 0);
+      base.whatsapp = Number(daySummary.sourceCounts?.whatsapp || 0);
+    } else {
+      normalizedReservations.forEach((reservation) => {
+        const status = filterToStatus(reservation.statusKey);
+        if (status in base) base[status as keyof typeof base] += 1;
+        if (reservation.sourceKey === "whatsapp") base.whatsapp += 1;
+      });
+    }
     return base;
-  }, [normalizedReservations]);
+  }, [daySummary, normalizedReservations]);
 
   const areas = useMemo(() => {
     const set = new Set<string>(["All Areas"]);
-    (allDevices || []).forEach((device: any) => set.add(device.region || device.area || "Primary"));
+    reservationDevices.forEach((device: any) => set.add(device.region || device.area || "Primary"));
     return Array.from(set);
-  }, [allDevices]);
+  }, [reservationDevices]);
 
   const tableRows = useMemo(() => {
-    return (allDevices || [])
+    return reservationDevices
       .filter((device: any) => areaFilter === "All Areas" || (device.region || device.area || "Primary") === areaFilter)
       .map((device: any) => {
         const deviceReservations = normalizedReservations
@@ -589,51 +726,42 @@ const ScreenRestaurantReservations = () => {
         const tableStatus = action === "hold" ? "unavailable" : current ? "occupied" : next ? "reserved" : "available";
         return { device, current, next, tableStatus };
       });
-  }, [allDevices, areaFilter, normalizedReservations]);
+  }, [areaFilter, normalizedReservations, reservationDevices]);
 
   const availableWalkInTables = useMemo(
     () => tableRows.filter((row) => row.tableStatus === "available").map((row) => row.device),
     [tableRows],
   );
 
-  const historyRows = useMemo(() => {
-    return normalizedReservations.filter((reservation) => {
-      const haystack = `${reservation.customerName || ""} ${reservation.cellNumber || ""} ${reservation.id || ""}`.toLowerCase();
-      if (historySearch && !haystack.includes(historySearch.toLowerCase())) return false;
-      if (historyStatus !== "all" && reservation.statusKey !== historyStatus) return false;
-      if (historySource !== "all" && reservation.sourceKey !== historySource) return false;
-      const time = new Date(reservation.reservationTime).getTime();
-      if (historyStart && time < new Date(historyStart).setHours(0, 0, 0, 0)) return false;
-      if (historyEnd && time > new Date(historyEnd).setHours(23, 59, 59, 999)) return false;
-      return true;
-    });
-  }, [historyEnd, historySearch, historySource, historyStart, historyStatus, normalizedReservations]);
+  const historyRows = useMemo(
+    () => historyReservations.map((reservation: any) => normalizeReservation(reservation, reservationDevices)),
+    [historyReservations, reservationDevices],
+  );
 
   const historyStats = useMemo(() => {
-    const total = historyRows.length;
-    const completed = historyRows.filter((row) => ["finished", "confirmed"].includes(row.statusKey)).length;
-    const noShows = historyRows.filter((row) => row.statusKey === "no_show").length;
-    const avgParty = total ? Math.round(historyRows.reduce((sum, row) => sum + Number(row.guestNo || 0), 0) / total) : 0;
+    const total = Number(historySummary?.total || 0);
+    const completed = Number(historySummary?.completed || 0);
+    const noShows = Number(historySummary?.noShows || 0);
+    const avgParty = Math.round(Number(historySummary?.averagePartySize || 0));
     return { total, completed, noShows, avgParty };
-  }, [historyRows]);
+  }, [historySummary]);
 
   const sourceStats = useMemo(() => {
-    const total = Math.max(historyRows.length, 1);
+    const total = Math.max(Number(historySummary?.total || 0), 1);
     return (Object.keys(sourceConfig) as SourceKey[]).map((source) => {
-      const count = historyRows.filter((row) => row.sourceKey === source).length;
+      const count = Number(historySummary?.sourceCounts?.[source] || 0);
       return { source, count, pct: Math.round((count / total) * 100) };
     });
-  }, [historyRows]);
+  }, [historySummary]);
 
   const busiestHours = useMemo(() => {
     const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
-    historyRows.forEach((row) => {
-      const hour = new Date(row.reservationTime).getHours();
-      if (hours[hour]) hours[hour].count += 1;
+    (historySummary?.busiestHours || []).forEach((row) => {
+      if (hours[row.hour]) hours[row.hour].count = Number(row.count || 0);
     });
     const max = Math.max(...hours.map((hour) => hour.count), 1);
     return { hours, max, peak: hours.reduce((best, hour) => (hour.count > best.count ? hour : best), hours[0]) };
-  }, [historyRows]);
+  }, [historySummary]);
 
   const openWhatsApp = (phone?: string) => {
     const digits = String(phone || "").replace(/\D/g, "");
@@ -695,6 +823,11 @@ const ScreenRestaurantReservations = () => {
     await fetchReservations(reservationsCurrentPage, debouncedSearchQuery, dateString);
   };
 
+  const setTableAvailability = async (deviceId: number, action: string) => {
+    await updateDeviceStatus(deviceId, action);
+    await loadReservationDevices();
+  };
+
   const runReservationAction = async (reservation: any, action: string, body: Record<string, any> = {}) => {
     setOpenMenuId(null);
     setActionLoading(true);
@@ -706,6 +839,21 @@ const ScreenRestaurantReservations = () => {
       const message = error?.response?.data?.error || error?.response?.data?.detail || "Failed to update reservation";
       toast.error(message);
       throw error;
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const deleteReservation = async (reservation: any) => {
+    setOpenMenuId(null);
+    if (!window.confirm(`Delete reservation for ${reservation.customerName}? This cannot be undone.`)) return;
+    setActionLoading(true);
+    try {
+      await axiosInstance.delete(`${getReservationBase(userRole)}/${reservation.id}/`);
+      toast.success("Reservation deleted");
+      await refreshReservationData();
+    } catch (error: any) {
+      toast.error(formatApiError(error?.response?.data, "Failed to delete reservation"));
     } finally {
       setActionLoading(false);
     }
@@ -723,7 +871,7 @@ const ScreenRestaurantReservations = () => {
   };
 
   const moveReservation = async (reservation: any) => {
-    const options = (allDevices || []).map((device: any) => `${device.id}: ${device.table_name || device.name}`).join("\n");
+    const options = reservationDevices.map((device: any) => `${device.id}: ${device.table_name || device.name}`).join("\n");
     const tableId = window.prompt(`Move to table ID:\n${options}`);
     if (!tableId) return;
     await runReservationAction(reservation, "move-table", { tableId });
@@ -735,19 +883,40 @@ const ScreenRestaurantReservations = () => {
     await runReservationAction(reservation, "cancel", { reason });
   };
 
-  const exportHistory = () => {
-    const rows = [
-      ["Guest", "Phone", "Date", "Guests", "Table", "Source", "Status"],
-      ...historyRows.map((row) => [row.customerName, row.cellNumber, row.reservationTime, row.guestNo, row.tableName, sourceConfig[row.sourceKey].label, statusConfig[row.statusKey].label]),
-    ];
-    const csv = rows.map((row) => row.map((cell) => `"${String(cell || "").replace(/"/g, '""')}"`).join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `reservations-${normaliseDateInput(new Date())}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+  const exportHistory = async () => {
+    try {
+      const exported: any[] = [];
+      let page = 1;
+      let hasNext = true;
+      while (hasNext) {
+        const params: Record<string, string | number> = { page, page_size: 200 };
+        if (debouncedHistorySearch) params.search = debouncedHistorySearch;
+        if (historyStatus !== "all") params.status = historyStatus;
+        if (historySource !== "all") params.source = historySource;
+        if (historyStart) params.start_date = historyStart;
+        if (historyEnd) params.end_date = historyEnd;
+        const response = await axiosInstance.get(`${getReservationBase(userRole)}/`, { params });
+        const payload = response.data;
+        const pageRows = Array.isArray(payload) ? payload : payload?.results || [];
+        exported.push(...pageRows);
+        hasNext = !Array.isArray(payload) && Boolean(payload?.next);
+        page += 1;
+      }
+      const rows = [
+        ["Guest", "Phone", "Date", "Guests", "Table", "Source", "Status"],
+        ...exported.map((item) => normalizeReservation(item, reservationDevices)).map((row) => [row.customerName, row.cellNumber, row.reservationTime, row.guestNo, row.tableName, sourceConfig[row.sourceKey].label, statusConfig[row.statusKey].label]),
+      ];
+      const csv = rows.map((row) => row.map((cell) => `"${String(cell || "").replace(/"/g, '""')}"`).join(",")).join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `reservations-${normaliseDateInput(new Date())}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error("Failed to export reservation history");
+    }
   };
 
   const filterPills: { key: StatusFilter; label: string; count: number }[] = [
@@ -792,7 +961,7 @@ const ScreenRestaurantReservations = () => {
       </div>
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <KpiCard label="Total Today" value={todaysReservations.length} color="bg-[#0055FE]" />
+        <KpiCard label="Total Today" value={counts.all} color="bg-[#0055FE]" />
         <KpiCard label="Confirmed" value={counts.confirmed} color="bg-blue-500" />
         <KpiCard label="Pending Approval" value={counts.pending} color="bg-amber-500" />
         <KpiCard label="Seated Now" value={counts.seated} color="bg-emerald-500" />
@@ -800,10 +969,10 @@ const ScreenRestaurantReservations = () => {
         <KpiCard label="WhatsApp Requests" value={counts.whatsapp} color="bg-[#25D366]" />
       </div>
 
-      <Dialog360StatusCard settings={dialog360Settings} loading={dialog360Loading} onSaved={setDialog360Settings} />
+      {(userRole === "manager" || userRole === "owner") && <Dialog360StatusCard settings={dialog360Settings} loading={dialog360Loading} onSaved={setDialog360Settings} />}
 
       <div className="mb-6">
-        <div className="inline-flex max-w-full rounded-xl bg-slate-100 p-1">
+        <div className="flex flex-wrap gap-1 sm:inline-flex max-w-full rounded-xl bg-slate-100 p-1">
           {[
             { key: "reservations" as TabKey, label: "Reservations", icon: CalendarCheck },
             { key: "tables" as TabKey, label: "Table Availability", icon: Table2 },
@@ -936,6 +1105,9 @@ const ScreenRestaurantReservations = () => {
                               <GhostAction onClick={() => moveReservation(reservation)}><ArrowRightLeft className="mr-2 h-4 w-4 text-slate-500" strokeWidth={1.8} />Reassign Table</GhostAction>
                               <GhostAction danger onClick={() => cancelReservation(reservation)}><XCircle className="mr-2 h-4 w-4" strokeWidth={1.8} />Cancel Reservation</GhostAction>
                               <GhostAction danger onClick={() => runReservationAction(reservation, "no-show")}><UserX className="mr-2 h-4 w-4 text-rose-700" strokeWidth={1.8} />Mark No-Show</GhostAction>
+                              {(userRole === "owner" || userRole === "manager") && (
+                                <GhostAction danger onClick={() => deleteReservation(reservation)}><Trash2 className="mr-2 h-4 w-4" strokeWidth={1.8} />Delete Reservation</GhostAction>
+                              )}
                             </div>
                           )}
                         </td>
@@ -1007,13 +1179,13 @@ const ScreenRestaurantReservations = () => {
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap gap-2">
                           {String(device.action || "active") === "hold" ? (
-                            <button type="button" onClick={() => updateDeviceStatus(device.id, "active")} className="inline-flex h-8 items-center rounded-lg border border-emerald-200 px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50"><Unlock className="mr-1 h-3 w-3" strokeWidth={1.8} />Free</button>
+                            <button type="button" onClick={() => setTableAvailability(device.id, "active")} className="inline-flex h-8 items-center rounded-lg border border-emerald-200 px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50"><Unlock className="mr-1 h-3 w-3" strokeWidth={1.8} />Free</button>
                           ) : (
-                            <button type="button" onClick={() => updateDeviceStatus(device.id, "hold")} className="inline-flex h-8 items-center rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-600 hover:bg-slate-50"><Lock className="mr-1 h-3 w-3" strokeWidth={1.8} />Block</button>
+                            <button type="button" onClick={() => setTableAvailability(device.id, "hold")} className="inline-flex h-8 items-center rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-600 hover:bg-slate-50"><Lock className="mr-1 h-3 w-3" strokeWidth={1.8} />Block</button>
                           )}
                           <button type="button" onClick={() => next ? setSelectedReservation(next) : toast("No active booking for this table")} className="inline-flex h-8 items-center rounded-lg border border-blue-200 px-2 text-xs font-medium text-blue-700 hover:bg-blue-50"><Eye className="mr-1 h-3 w-3" strokeWidth={1.8} />View Booking</button>
                           <button type="button" onClick={() => next ? extendReservation(next) : toast("No active booking for this table")} className="inline-flex h-8 items-center rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-600 hover:bg-slate-50"><Timer className="mr-1 h-3 w-3" strokeWidth={1.8} />Extend</button>
-                          <button type="button" onClick={() => fetchAllDevices(1, "")} className="inline-flex h-8 items-center rounded-lg border border-blue-200 px-2 text-xs font-medium text-blue-700 hover:bg-blue-50"><RefreshCw className="mr-1 h-3 w-3" strokeWidth={1.8} />Refresh</button>
+                          <button type="button" onClick={loadReservationDevices} className="inline-flex h-8 items-center rounded-lg border border-blue-200 px-2 text-xs font-medium text-blue-700 hover:bg-blue-50"><RefreshCw className="mr-1 h-3 w-3" strokeWidth={1.8} />Refresh</button>
                         </div>
                       </td>
                     </tr>
@@ -1086,7 +1258,14 @@ const ScreenRestaurantReservations = () => {
                 </tbody>
               </table>
             </div>
-            <div className="border-t border-slate-100 px-4 py-3 text-right text-xs text-slate-400">{historyRows.length} of {normalizedReservations.length} reservations</div>
+            <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 text-xs text-slate-400">
+              <span>{historyRows.length} of {historyCount} reservations</span>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setHistoryPage((page) => Math.max(1, page - 1))} disabled={historyPage === 1} className="rounded-md border border-slate-200 px-2.5 py-1 text-slate-600 disabled:opacity-40">Previous</button>
+                <span>Page {historyPage}</span>
+                <button type="button" onClick={() => setHistoryPage((page) => page + 1)} disabled={historyPage * 10 >= historyCount} className="rounded-md border border-slate-200 px-2.5 py-1 text-slate-600 disabled:opacity-40">Next</button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1220,39 +1399,39 @@ const ScreenRestaurantReservations = () => {
             </div>
             <div className="grid gap-3 p-5 sm:grid-cols-2">
               <label className="sm:col-span-2">
-                <span className="mb-1 block text-xs font-medium text-slate-600">Customer name</span>
-                <input value={createForm.customerName} onChange={(event) => updateCreateForm("customerName", event.target.value)} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
+                <span className="mb-1 block text-xs font-medium text-slate-600">Customer name <span className="text-red-500">*</span></span>
+                <input value={createForm.customerName} onChange={(event) => updateCreateForm("customerName", event.target.value)} required className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
               </label>
               <label>
-                <span className="mb-1 block text-xs font-medium text-slate-600">Phone</span>
-                <input value={createForm.phone} onChange={(event) => updateCreateForm("phone", event.target.value)} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
+                <span className="mb-1 block text-xs font-medium text-slate-600">Phone <span className="text-red-500">*</span></span>
+                <input value={createForm.phone} onChange={(event) => updateCreateForm("phone", event.target.value)} required className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
               </label>
               <label>
                 <span className="mb-1 block text-xs font-medium text-slate-600">Email <span className="text-slate-400">(optional)</span></span>
                 <input type="email" value={createForm.email} onChange={(event) => updateCreateForm("email", event.target.value)} placeholder="guest@example.com" className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
               </label>
               <label>
-                <span className="mb-1 block text-xs font-medium text-slate-600">Table</span>
-                <select value={createForm.tableId} onChange={(event) => updateCreateForm("tableId", event.target.value)} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]">
+                <span className="mb-1 block text-xs font-medium text-slate-600">Table <span className="text-red-500">*</span></span>
+                <select value={createForm.tableId} onChange={(event) => updateCreateForm("tableId", event.target.value)} required className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]">
                   <option value="">Select table</option>
-                  {(allDevices || []).map((device: any) => <option key={device.id} value={device.id}>{device.table_name || device.name || `Table ${device.id}`}</option>)}
+                  {reservationDevices.map((device: any) => <option key={device.id} value={device.id}>{device.table_name || device.name || `Table ${device.id}`} ({device.capacity || 0} seats)</option>)}
                 </select>
               </label>
               <label>
-                <span className="mb-1 block text-xs font-medium text-slate-600">Guests</span>
-                <input type="number" min="1" value={createForm.guestCount} onChange={(event) => updateCreateForm("guestCount", event.target.value)} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
+                <span className="mb-1 block text-xs font-medium text-slate-600">Guests <span className="text-red-500">*</span></span>
+                <input type="number" min="1" value={createForm.guestCount} onChange={(event) => updateCreateForm("guestCount", event.target.value)} required className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
               </label>
               <label>
-                <span className="mb-1 block text-xs font-medium text-slate-600">Date</span>
-                <input type="date" value={createForm.date} onChange={(event) => updateCreateForm("date", event.target.value)} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
+                <span className="mb-1 block text-xs font-medium text-slate-600">Date <span className="text-red-500">*</span></span>
+                <input type="date" value={createForm.date} onChange={(event) => updateCreateForm("date", event.target.value)} required className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
               </label>
               <label>
-                <span className="mb-1 block text-xs font-medium text-slate-600">Time</span>
-                <input type="time" value={createForm.time} onChange={(event) => updateCreateForm("time", event.target.value)} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
+                <span className="mb-1 block text-xs font-medium text-slate-600">Time <span className="text-red-500">*</span></span>
+                <input type="time" value={createForm.time} onChange={(event) => updateCreateForm("time", event.target.value)} required className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
               </label>
               <label className="sm:col-span-2">
-                <span className="mb-1 block text-xs font-medium text-slate-600">Duration minutes</span>
-                <input type="number" min="15" step="15" value={createForm.durationMinutes} onChange={(event) => updateCreateForm("durationMinutes", event.target.value)} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
+                <span className="mb-1 block text-xs font-medium text-slate-600">Duration minutes <span className="text-red-500">*</span></span>
+                <input type="number" min="15" step="15" value={createForm.durationMinutes} onChange={(event) => updateCreateForm("durationMinutes", event.target.value)} required className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]" />
               </label>
               <label className="sm:col-span-2">
                 <span className="mb-1 block text-xs font-medium text-slate-600">Special request</span>

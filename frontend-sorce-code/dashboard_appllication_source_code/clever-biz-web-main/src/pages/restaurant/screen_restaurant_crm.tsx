@@ -1,8 +1,10 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import axios from "@/lib/axios";
 import { cachedGet } from "@/lib/requestCache";
 import { useRestaurantContext } from "@/lib/useRestaurantContext";
+import { errorText } from "./tableService";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -28,10 +30,14 @@ type Customer = {
   totalSpent: string;
   totalOrders: number;
   notes?: string | null;
+  sources: string[]; gender: string; tagOverride: string; automaticTag: string; dietary: string; profileNotes: string;
+  allowEmailExport: boolean;
+  allowPhoneExport: boolean;
   createdAt: string;
   updatedAt: string;
   restaurantLinks?: RestaurantLink[];
   loyaltyTransactions?: LoyaltyTransaction[];
+  gameScores?: GameScore[];
 };
 
 type RestaurantLink = {
@@ -144,6 +150,11 @@ const normalizeCustomer = (raw: Record<string, unknown>): Customer => ({
   totalSpent: String(raw.totalSpent || raw.total_spent || raw.lifetimeSpend || raw.lifetime_spend || "0"),
   totalOrders: asNumber(raw.totalOrders || raw.total_orders || raw.orderCount || raw.order_count),
   notes: raw.notes === undefined || raw.notes === null ? null : String(raw.notes),
+  sources: toArray<string>(raw.sources), gender: asString(raw.gender), tagOverride: asString(raw.tagOverride), automaticTag: asString(raw.automaticTag),
+  dietary: asString(raw.dietary), profileNotes: asString(raw.profileNotes),
+  allowEmailExport: raw.allowEmailExport === true,
+  allowPhoneExport: raw.allowPhoneExport === true,
+  gameScores: toArray<Record<string, unknown>>(raw.gameScores).map(normalizeGameScore),
   createdAt: normalizeDate(raw.createdAt || raw.created_at),
   updatedAt: normalizeDate(raw.updatedAt || raw.updated_at || raw.lastVisit || raw.last_visit),
   restaurantLinks: toArray<Record<string, unknown>>(raw.restaurantLinks || raw.restaurant_links || raw.visits, [
@@ -224,23 +235,39 @@ const rankSuffix = (rank: number) => {
 };
 
 export default function ScreenRestaurantCrm() {
-  const { fmt0 } = useRestaurantContext();
+  const { fmt0, restaurantId } = useRestaurantContext();
   const [search, setSearch] = useState("");
   const [tierFilter, setTierFilter] = useState<"" | Tier>("");
   const [tab, setTab] = useState<Tab>("customers");
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [exportError, setExportError] = useState("");
 
   const {
     data: customers = [],
     isLoading,
+    error,
   } = useQuery<Customer[]>({
-    queryKey: ["crm-customers"],
+    queryKey: ["crm-customers", restaurantId],
     queryFn: async () => {
-      const res = await cachedGet("/api/crm/customers", {}, { ttlMs: 55_000 });
+      const res = await axios.get("/api/crm/customers", { params: { restaurantId } });
       return toArray<Record<string, unknown>>(res.data, ["customers"]).map(normalizeCustomer);
     },
     refetchInterval: 60_000,
   });
+  async function exportCustomers() {
+    setExportError("");
+    try {
+      const { data } = await axios.get<Blob>("/api/crm/customers/export/", { params: { restaurantId }, responseType: "blob" });
+      const url = URL.createObjectURL(data);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "customers.csv";
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setExportError("Customers could not be exported.");
+    }
+  }
 
   const stats = useMemo(() => {
     const now = Date.now();
@@ -309,7 +336,9 @@ export default function ScreenRestaurantCrm() {
           <TabButton active={tab === "customers"} onClick={() => setTab("customers")} icon={Users} label="Customers" />
           <TabButton active={tab === "leaderboard"} onClick={() => setTab("leaderboard")} icon={Trophy} label="Leaderboard" />
         </div>
+        <button type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" onClick={() => void exportCustomers()}>Export customers</button>
       </div>
+      {(error || exportError) && <p role="alert" className="text-red-800">{exportError || errorText(error)}</p>}
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {kpis.map((item) => (
@@ -445,6 +474,7 @@ export default function ScreenRestaurantCrm() {
         {selectedCustomer && (
           <CustomerDrawer
             customer={selectedCustomer}
+            restaurantId={restaurantId}
             fmt={fmt0}
             onClose={() => setSelectedCustomer(null)}
           />
@@ -455,11 +485,13 @@ export default function ScreenRestaurantCrm() {
 }
 
 function LeaderboardTab() {
+  const {restaurantId}=useRestaurantContext();
   const [gameFilter, setGameFilter] = useState("");
   const { data: scores = [], isLoading } = useQuery<GameScore[]>({
-    queryKey: ["game-leaderboard", gameFilter],
+    queryKey: ["game-leaderboard", restaurantId, gameFilter],
     queryFn: async () => {
       const params = new URLSearchParams({ limit: "50" });
+      if (restaurantId) params.set("restaurantId", String(restaurantId));
       if (gameFilter) params.set("gameType", gameFilter);
       const res = await cachedGet(`/api/game/leaderboard?${params.toString()}`, {}, { ttlMs: 25_000 });
       return toArray<Record<string, unknown>>(res.data, ["scores", "leaderboard"]).map(normalizeGameScore);
@@ -535,32 +567,63 @@ function LeaderboardTab() {
   );
 }
 
-function CustomerDrawer({ customer, fmt, onClose }: { customer: Customer; fmt: (value: string | number | null | undefined) => string; onClose: () => void }) {
-  const { data: detail = customer, isLoading: detailLoading } = useQuery<Customer>({
-    queryKey: ["crm-customer-detail", customer.id],
+function CustomerDrawer({ customer, restaurantId, fmt, onClose }: { customer: Customer; restaurantId: number | string | null | undefined; fmt: (value: string | number | null | undefined) => string; onClose: () => void }) {
+  const client = useQueryClient();
+  const path = `/api/crm/customers/${customer.id}/`;
+  const key = ["crm-customer-detail", restaurantId, customer.id];
+  const [feedback, setFeedback] = useState("");
+  const [saving, setSaving] = useState(false);
+  const { data, isLoading: detailLoading } = useQuery<Customer>({
+    queryKey: key,
     queryFn: async () => {
-      const res = await cachedGet(`/api/crm/customers/${customer.id}`, {}, { ttlMs: 120_000 });
+      const res = await axios.get(path, { params: { restaurantId } });
       return normalizeCustomer(res.data?.customer || res.data?.data || res.data);
     },
   });
+  const detail = data ?? customer;
 
-  const { data: scores = [] } = useQuery<GameScore[]>({
-    queryKey: ["crm-customer-scores", customer.phone],
-    queryFn: async () => {
-      const res = await cachedGet("/api/game/leaderboard?limit=50", {}, { ttlMs: 25_000 });
-      return toArray<Record<string, unknown>>(res.data, ["scores", "leaderboard"])
-        .map(normalizeGameScore)
-        .filter((score) => score.phone && score.phone === customer.phone);
-    },
-    enabled: !!customer.phone && customer.phone !== "-",
-  });
+  async function saveConsent(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setSaving(true);
+    try {
+      const result = await axios.patch(path, { gender: form.get("gender"), tagOverride: form.get("tagOverride"), dietary: form.get("dietary"), profileNotes: form.get("profileNotes"), allowEmailExport: form.has("email"), allowPhoneExport: form.has("phone") }, { params: { restaurantId } });
+      client.setQueryData(key, normalizeCustomer(result.data));
+      setFeedback("Contact permissions saved.");
+    } catch (error) {
+      setFeedback(errorText(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const redemption=useRef<{id:string;body:string}>(null);
+  const [redeemFeedback,setRedeemFeedback]=useState("");
+  async function redeem(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if(saving) return;
+    const form=event.currentTarget;
+    const data=Object.fromEntries(new FormData(form));
+    const body=JSON.stringify([customer.id,data]);
+    if(redemption.current?.body!==body) redemption.current={id:crypto.randomUUID(),body};
+    setSaving(true);
+    try {
+      await axios.post("/api/loyalty/redeem",{...data,customerId:customer.id,requestId:redemption.current.id},{params:{restaurantId}});
+      redemption.current=null;
+      form.reset();
+      await Promise.all([client.invalidateQueries({queryKey:key}),client.invalidateQueries({queryKey:["crm-customers",restaurantId]})]);
+      setRedeemFeedback("Reward recorded.");
+    } catch(error) {setRedeemFeedback(errorText(error));}
+    finally {setSaving(false);}
+  }
+  const scores = detail.gameScores ?? [];
 
   return (
     <>
       <motion.button
         type="button"
         aria-label="Close customer details"
-        className="fixed inset-0 z-40 bg-black/30 backdrop-blur-[2px]"
+        className="fixed inset-0 z-[60] bg-black/30 backdrop-blur-[2px]"
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
@@ -571,10 +634,10 @@ function CustomerDrawer({ customer, fmt, onClose }: { customer: Customer; fmt: (
         animate={{ x: 0 }}
         exit={{ x: "100%" }}
         transition={{ type: "spring", stiffness: 300, damping: 30 }}
-        className="fixed inset-y-0 right-0 z-50 w-full overflow-y-auto bg-white shadow-2xl sm:max-w-md"
+        className="fixed inset-y-0 right-0 z-[70] w-full overflow-y-auto bg-white shadow-2xl sm:max-w-md"
       >
         <div className="relative overflow-hidden bg-gradient-to-br from-slate-900 to-slate-800 px-6 py-7 text-white">
-          <button onClick={onClose} className="absolute right-4 top-4 rounded-full bg-white/10 p-2 text-white/70 hover:text-white">
+          <button aria-label="Close profile" onClick={onClose} className="absolute right-4 top-4 rounded-full bg-white/10 p-2 text-white/70 hover:text-white">
             <X className="h-4 w-4" strokeWidth={1.8} />
           </button>
           <div className="flex items-center gap-4 pr-10">
@@ -600,6 +663,30 @@ function CustomerDrawer({ customer, fmt, onClose }: { customer: Customer; fmt: (
         </div>
 
         <div className="space-y-7 px-6 py-6">
+          {data && <form key={`${data.id}-${data.allowEmailExport}-${data.allowPhoneExport}`} className="space-y-3" onSubmit={saveConsent}>
+            <h3 className="text-sm font-semibold">Guest profile at this location</h3>
+            {!!data.sources.length && <p className="text-sm">Source · {data.sources.join(", ")}</p>}
+            <label className="block text-sm">Gender<input className="mt-1 block w-full rounded-lg border p-2" name="gender" maxLength={40} defaultValue={data.gender}/></label>
+            <label className="block text-sm">Custom tag<input className="mt-1 block w-full rounded-lg border p-2" name="tagOverride" maxLength={50} defaultValue={data.tagOverride} placeholder={data.automaticTag}/></label>
+            <button type="button" className="text-sm text-blue-700" onClick={e=>{(e.currentTarget.form!.elements.namedItem("tagOverride") as HTMLInputElement).value="";}}>Use automatic tag · {data.automaticTag}</button>
+            <label className="block text-sm">Allergies and dietary needs<textarea aria-label="Allergies and dietary needs" className="mt-1 block w-full rounded-lg border p-2" name="dietary" maxLength={500} defaultValue={data.dietary}/></label>
+            <label className="block text-sm">Location notes<textarea aria-label="Location notes" className="mt-1 block w-full rounded-lg border p-2" name="profileNotes" maxLength={1000} defaultValue={data.profileNotes}/></label>
+            <h3 className="text-sm font-semibold">Contact export permissions</h3>
+            <label className="block text-sm"><input name="email" type="checkbox" defaultChecked={data.allowEmailExport} /> Guest agreed to email export</label>
+            <label className="block text-sm"><input name="phone" type="checkbox" defaultChecked={data.allowPhoneExport} /> Guest agreed to phone export</label>
+            <button className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" disabled={saving}>Save permissions</button>
+            {feedback && <p role="status" className="text-sm">{feedback}</p>}
+          </form>}
+          {data && <form className="space-y-3" onSubmit={redeem}>
+            <h3 className="text-sm font-semibold">Record a loyalty reward</h3>
+            <p className="text-sm">Available · {data.loyaltyPoints} points. This only deducts points. Record the reward already given to the guest.</p>
+            {data.loyaltyPoints>0 && <>
+              <label className="block text-sm">Points to redeem<input className="mt-1 block w-full rounded-lg border p-2" name="points" required type="number" min="1" max={data.loyaltyPoints}/></label>
+              <label className="block text-sm">Reward description<input className="mt-1 block w-full rounded-lg border p-2" name="description" maxLength={250} required/></label>
+              <button className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" disabled={saving}>Redeem points</button>
+            </>}
+            {redeemFeedback && <p role="status">{redeemFeedback}</p>}
+          </form>}
           {scores.length > 0 && (
             <section>
               <h3 className="mb-3 text-sm font-semibold text-slate-900">Game Scores</h3>

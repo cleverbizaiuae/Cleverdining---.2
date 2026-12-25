@@ -67,6 +67,21 @@
       display: none;
     }
 
+    #app-recovery-retry {
+      display: none;
+      margin-top: 16px;
+      border: 0;
+      border-radius: 999px;
+      padding: 10px 18px;
+      background: #ffffff;
+      color: #1E293B;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: 0 8px 24px rgb(15 23 42 / 20%);
+    }
+
     @keyframes spin {
       to {
         transform: rotate(360deg);
@@ -104,6 +119,87 @@
         // The default platform gradient remains available.
       }
 
+      var RECOVERY_KEY = 'cleverdining_pwa_recovery_started_at';
+      var RECOVERY_PARAM = '_cb_pwa_recover';
+      var RECOVERY_WINDOW_MS = 30000;
+      var appReady = false;
+      var appReadyTimeout;
+
+      function showRecoveryState(message, allowRetry) {
+        var spinner = document.querySelector('#app-loader .spinner');
+        var status = document.getElementById('loader-status');
+        var retry = document.getElementById('app-recovery-retry');
+        if (spinner) spinner.style.display = allowRetry ? 'none' : 'block';
+        if (status) {
+          status.style.display = 'block';
+          status.textContent = message;
+        }
+        if (retry) retry.style.display = allowRetry ? 'block' : 'none';
+      }
+
+      function hasRecentRecoveryAttempt() {
+        var startedAt = Number(sessionStorage.getItem(RECOVERY_KEY) || 0);
+        return startedAt > 0 && Date.now() - startedAt < RECOVERY_WINDOW_MS;
+      }
+
+      async function forceFreshAppReload(force) {
+        if (!navigator.onLine) {
+          showRecoveryState('Waiting for connection…', false);
+          return false;
+        }
+        if (!force && hasRecentRecoveryAttempt()) {
+          showRecoveryState('The app could not update automatically.', true);
+          return false;
+        }
+
+        sessionStorage.setItem(RECOVERY_KEY, String(Date.now()));
+        showRecoveryState('Updating the menu…', false);
+
+        try {
+          if ('serviceWorker' in navigator) {
+            var registrations = await navigator.serviceWorker.getRegistrations();
+            await Promise.all(registrations.map(function (registration) {
+              return registration.unregister();
+            }));
+          }
+        } catch (_) {
+          // Continue with cache cleanup and a network reload.
+        }
+
+        try {
+          if ('caches' in window) {
+            var cacheNames = await caches.keys();
+            await Promise.all(cacheNames.map(function (cacheName) {
+              return caches.delete(cacheName);
+            }));
+          }
+        } catch (_) {
+          // A cache failure must not prevent the network reload.
+        }
+
+        var recoveryUrl = new URL(window.location.href);
+        recoveryUrl.searchParams.set(RECOVERY_PARAM, String(Date.now()));
+        window.location.replace(recoveryUrl.toString());
+        return true;
+      }
+
+      window.__forceFreshAppReload = forceFreshAppReload;
+      window.__markAppReady = function () {
+        if (appReady) return;
+        appReady = true;
+        clearTimeout(appReadyTimeout);
+        sessionStorage.removeItem(RECOVERY_KEY);
+
+        var currentUrl = new URL(window.location.href);
+        if (currentUrl.searchParams.has(RECOVERY_PARAM)) {
+          currentUrl.searchParams.delete(RECOVERY_PARAM);
+          history.replaceState(history.state, '', currentUrl.toString());
+        }
+
+        var loader = document.getElementById('app-loader');
+        if (loader) loader.remove();
+      };
+
       // -- Offline detection --
       if (!navigator.onLine) {
         window.addEventListener('DOMContentLoaded', function () {
@@ -112,48 +208,19 @@
           var status = document.getElementById('loader-status');
           if (status) status.textContent = 'Waiting for connection…';
         });
-        // Listen for reconnection, then reload
         window.addEventListener('online', function () {
-          window.location.reload();
+          void forceFreshAppReload(true);
         });
-        return; // Don't auto-refresh while offline
+        return;
       }
 
-      // -- Auto-refresh guard (max 1 per session) --
-      var REFRESH_KEY = 'cleverdining_auto_refreshed';
-      var alreadyRefreshed = sessionStorage.getItem(REFRESH_KEY) === 'true';
-
-      // 5-second timeout: if app hasn't rendered, force ONE refresh
-      var appReadyTimeout = setTimeout(function () {
-        var root = document.getElementById('root');
-        // Check if React has actually rendered content
-        if (root && root.children.length === 0 && !alreadyRefreshed) {
-          console.warn('[PWA Recovery] App not rendered after 5s, forcing refresh');
-          sessionStorage.setItem(REFRESH_KEY, 'true');
-          window.location.reload();
-        }
+      // The app marks itself ready only after the active lazy route module has
+      // loaded. Merely mounting React is not enough: a stale chunk can fail
+      // after the root exists and would otherwise leave a blank screen.
+      appReadyTimeout = setTimeout(function () {
+        if (appReady) return;
+        void forceFreshAppReload(false);
       }, 5000);
-
-      // React will call this when mounted to cancel the timeout
-      window.__cancelAppRecovery = function () {
-        clearTimeout(appReadyTimeout);
-        var loader = document.getElementById('app-loader');
-        if (!loader) return;
-
-        var root = document.getElementById('root');
-        if (root && root.children.length > 0) {
-          loader.remove();
-          return;
-        }
-
-        var observer = new MutationObserver(function () {
-          if (root && root.children.length > 0) {
-            observer.disconnect();
-            loader.remove();
-          }
-        });
-        if (root) observer.observe(root, { childList: true });
-      };
     })();
   </script>
 </head>
@@ -165,6 +232,9 @@
     <div class="spinner"></div>
     <div id="loader-status" class="status">Loading…</div>
     <div id="offline-msg" class="offline-msg">You are offline. Please check your connection.</div>
+    <button id="app-recovery-retry" type="button" onclick="window.__forceFreshAppReload(true)">
+      Reload latest version
+    </button>
   </div>
 
   <div id="root"></div>

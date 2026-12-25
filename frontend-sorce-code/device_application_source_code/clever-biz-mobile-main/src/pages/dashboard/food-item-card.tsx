@@ -13,7 +13,6 @@ interface FoodItemCardProps {
 
 export const FoodItemCard = ({ item, onAdd }: FoodItemCardProps) => {
     const [showVideo, setShowVideo] = useState(false);
-    const [imageFailed, setImageFailed] = useState(false);
     const price = parseFloat(item.price);
     const discount = item.discount_percentage || 0;
     const discountedPrice = discount > 0 ? price - (price * discount / 100) : price;
@@ -96,21 +95,18 @@ export const FoodItemCard = ({ item, onAdd }: FoodItemCardProps) => {
                         />
                     ) : (
                         <>
-                            {item.image1 && !imageFailed ? (
+                            {item.image1 ? (
                                 <OptimizedImage
                                     src={item.image1}
                                     alt={item.item_name}
                                     width={112}
                                     height={112}
                                     className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
-                                    onError={() => {
-                                        setImageFailed(true);
-                                    }}
                                 />
                             ) : null}
 
                             {/* Fallback Placeholder */}
-                            <div className={cn("absolute inset-0 bg-secondary flex items-center justify-center", item.image1 && !imageFailed ? "hidden" : "")}>
+                            <div className={cn("absolute inset-0 bg-secondary flex items-center justify-center", item.image1 ? "hidden" : "")}>
                                 <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center border border-white/10">
                                     <UtensilsCrossed className="w-5 h-5 text-muted-foreground" strokeWidth={1.8} />
                                 </div>

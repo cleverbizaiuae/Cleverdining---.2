@@ -1,6 +1,7 @@
 // src/lib/axios.ts
 import axios, { type AxiosRequestConfig } from "axios";
 import { captureApiFailure } from "../monitoring/sentry";
+import { getStaffLoginPath } from "./auth";
 
 const normalizeBaseUrl = (url: string) => url.replace(/\/+$/, "");
 const isLocalBrowser =
@@ -27,6 +28,7 @@ type RetryableRequest = AxiosRequestConfig & {
 
 let refreshRequest: Promise<string> | null = null;
 let authRedirectStarted = false;
+const isAuthenticationRequest = (url = "") => /\/(?:login|token\/refresh)\/?$/.test(url);
 
 const axiosInstance = axios.create({
   baseURL: API_BASE_URL,
@@ -38,7 +40,7 @@ const axiosInstance = axios.create({
 
 axiosInstance.interceptors.request.use((config) => {
   const token = localStorage.getItem("accessToken") || localStorage.getItem("superAdminToken");
-  if (token) {
+  if (token && !isAuthenticationRequest(config.url)) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
@@ -60,7 +62,7 @@ const redirectToLogin = () => {
     return;
   }
 
-  window.location.assign("/login");
+  window.location.assign(getStaffLoginPath());
 };
 
 const refreshAccessToken = (refreshToken: string) => {
@@ -129,8 +131,7 @@ axiosInstance.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    const isLoginRequest = /\/(?:login|token\/refresh)\/?$/.test(originalRequest.url || "");
-    if (isLoginRequest) {
+    if (isAuthenticationRequest(originalRequest.url)) {
       return Promise.reject(error);
     }
 

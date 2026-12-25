@@ -1,3 +1,4 @@
+import { useSupportContact } from "@/lib/useSupportContact";
 import {
   Logo,
   SocialContactButtons,
@@ -49,6 +50,7 @@ export const getUserInfo = () =>
 
 const ScreenLanding = () => {
   const navigate = useNavigate();
+  const support = useSupportContact();
   const isLoggedIn =
     localStorage.getItem("accessToken") && localStorage.getItem("refreshToken");
 
@@ -302,7 +304,7 @@ const ScreenLanding = () => {
               &bull;
               <Link to="/terms-condition" className="text-slate-600 hover:text-[#0055FE] transition-colors mx-1">Terms</Link>
               &bull;
-              <Link to="#" className="text-slate-600 hover:text-[#0055FE] transition-colors mx-1">Contact Support</Link>
+              {support && <a href={support} target="_blank" rel="noopener noreferrer" className="text-slate-600 hover:text-[#0055FE] transition-colors mx-1">Contact Support</a>}
             </p>
           </div>
 

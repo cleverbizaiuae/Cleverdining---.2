@@ -93,9 +93,9 @@ class OwnerRegisterSerializer(serializers.ModelSerializer):
     phone_number = serializers.CharField(max_length=20)
     
     # Manager/Owner inputs
-    owner_name = serializers.CharField(max_length=150, required=False, help_text="Full name of the owner/manager")
+    owner_name = serializers.CharField(max_length=150, required=True, allow_blank=False, help_text="Full name of the owner/manager")
     email = serializers.EmailField()
-    password = serializers.CharField(write_only=True, required=False, help_text="Leave empty to auto-generate")
+    password = serializers.CharField(write_only=True, required=True, allow_blank=False)
     
     # Subscription inputs
     package = serializers.CharField(max_length=100, required=False, default="Starter") # UI Display Name
@@ -105,6 +105,9 @@ class OwnerRegisterSerializer(serializers.ModelSerializer):
     # Capacity inputs
     qr_codes = serializers.IntegerField(required=False, default=10, min_value=1)
     table_count = serializers.IntegerField(required=False, default=10, min_value=1)
+    has_bar = serializers.BooleanField(required=False, default=False)
+    ordering_mode = serializers.ChoiceField(choices=Restaurant.OrderingMode.choices, required=False, default=Restaurant.OrderingMode.BOTH)
+    bar_label = serializers.CharField(required=False, default="Bar", max_length=40)
     payment_processor = serializers.CharField(required=False, default="stripe")
 
     # Logo
@@ -119,7 +122,7 @@ class OwnerRegisterSerializer(serializers.ModelSerializer):
             'owner_name', 'email', 'password', 
             'resturent_name', 'location', 'region', 'city', 'country', 'phone_number',
             'package', 'plan', 'subscription_months',
-            'qr_codes', 'table_count', 'payment_processor',
+            'qr_codes', 'table_count', 'payment_processor', 'has_bar', 'bar_label', 'ordering_mode',
             'whatsapp_enabled', 'logo'
         ]
 
@@ -154,13 +157,9 @@ class OwnerRegisterSerializer(serializers.ModelSerializer):
         logger = logging.getLogger(__name__)
 
         # Extract fields
-        owner_name = validated_data.get('owner_name', '')
+        owner_name = validated_data['owner_name'].strip()
         email = validated_data['email']
-        password = validated_data.get('password')
-        
-        # Auto-generate password if missing
-        if not password:
-            password = User.objects.make_random_password(length=10)
+        password = validated_data['password']
         
         # Store raw password for response
         self._generated_password = password
@@ -228,6 +227,9 @@ class OwnerRegisterSerializer(serializers.ModelSerializer):
                     whatsapp_enabled=validated_data.get('whatsapp_enabled', False),
                     qr_codes=validated_data.get('qr_codes', 10),
                     table_count=validated_data.get('table_count', 10),
+                    has_bar=validated_data.get('has_bar', False),
+                    ordering_mode=validated_data.get('ordering_mode', Restaurant.OrderingMode.BOTH),
+                    bar_label=validated_data.get('bar_label', 'Bar'),
                     payment_processor=payment_provider,
                     logo=validated_data.get('logo'),
                     owner_password=password  # Store for Super Admin visibility
@@ -245,6 +247,9 @@ class OwnerRegisterSerializer(serializers.ModelSerializer):
         return {
             "message": "Restaurant registered successfully",
             "restaurant_id": getattr(self.restaurant, 'id', None) if hasattr(self, 'restaurant') else None,
+            "has_bar": self.restaurant.has_bar,
+            "bar_label": self.restaurant.bar_label,
+            "ordering_mode": self.restaurant.ordering_mode,
             "credentials": {
                 "email": instance.email,
                 "password": getattr(self, '_generated_password', '******'),

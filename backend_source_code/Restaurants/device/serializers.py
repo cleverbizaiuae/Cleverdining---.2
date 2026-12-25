@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from restaurant.models import Restaurant
 from .models import Device, Reservation
 
 
@@ -15,7 +16,7 @@ class DeviceSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Device
-        fields = ['id', 'table_name', 'region', 'table_number', 'restaurant', 'restaurant_id', 'action','restaurant_name','username','user_id', 'qr_code_image', 'table_url', 'active_session_id', 'unread_count', 'last_message_time']
+        fields = ['id', 'table_name', 'region', 'table_number', 'capacity', 'restaurant', 'restaurant_id', 'action','restaurant_name','username','user_id', 'qr_code_image', 'table_url', 'active_session_id', 'unread_count', 'last_message_time']
         read_only_fields =['username', 'restaurant_name','restaurant']
 
     def get_restaurant_name(self, obj):
@@ -32,16 +33,9 @@ class DeviceSerializer(serializers.ModelSerializer):
         return None
 
     def get_table_url(self, obj):
-        try:
-            if not getattr(obj, 'restaurant_id', None):
-                return None
-            base_url = "https://officialcleverdiningcustomer.netlify.app"
-            token = getattr(obj, 'table_token', None)
-            if token:
-                return f"{base_url}/t/{obj.restaurant_id}/{token}?id={obj.id}&table={obj.table_name}&restaurant_id={obj.restaurant_id}"
-        except Exception:
-            pass
-        return None
+        if obj.restaurant.status != 'active' or obj.restaurant.ordering_mode == Restaurant.OrderingMode.STAFF or obj.action != 'active':
+            return None
+        return obj.table_url
 
     def get_qr_code_image(self, obj):
         try:
@@ -116,8 +110,9 @@ class ReservationSerializer(serializers.ModelSerializer):
             'actual_end_time','actualEndTime','extension_minutes','extensionMinutes','updated_by_staff_id',
             'status_reason','whatsapp_phone_number_id','whatsapp_chat_id','whatsapp_message_id',
             'raw_customer_text','ai_confidence','missing_fields','created_at','updated_at','device',
-            'device_name','tableId','restaurant',
+            'device_name','tableId','restaurant','idempotency_key',
         ]
+        read_only_fields = ['idempotency_key']
 
 
 
@@ -126,3 +121,14 @@ class ReservationStatusUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Reservation
         fields = ['status', 'status_reason']
+
+
+class ReservationUpdateSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Reservation
+        fields = [
+            'customer_name', 'guest_no', 'cell_number', 'email', 'reservation_time',
+            'end_time', 'duration_minutes', 'buffer_minutes', 'status', 'source',
+            'custom_request', 'device', 'status_reason', 'actual_seated_time',
+            'actual_end_time', 'extension_minutes',
+        ]

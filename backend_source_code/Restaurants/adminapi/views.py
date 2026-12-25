@@ -14,6 +14,7 @@ from django.db.models.functions import TruncMonth
 from datetime import datetime
 from rest_framework.pagination import PageNumberPagination
 from accounts.permissions import IsSuperAdmin
+from rest_framework.permissions import IsAuthenticated
 
 class ChefAndStaffPagination(PageNumberPagination):
     page_size = 2
@@ -200,8 +201,7 @@ from .serializers import IntegrationSerializer
 
 
 class IntegrationAPIView(APIView):
-    authentication_classes = []
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, IsSuperAdmin]
 
     def get(self, request):
         ensure_adminapi_schema()
@@ -229,8 +229,7 @@ class IntegrationAPIView(APIView):
 
 
 class IntegrationDetailAPIView(APIView):
-    authentication_classes = []
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, IsSuperAdmin]
 
     def get_object(self, pk):
         ensure_adminapi_schema()

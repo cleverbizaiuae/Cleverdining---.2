@@ -1,0 +1,20 @@
+from django.urls import path
+
+from .inventory_api import InventoryView
+
+
+routes = [
+    ('feature', 'feature'), ('overview', 'overview'), ('materials', 'materials'),
+    ('materials/<uuid:record_id>', 'materials'), ('materials/<uuid:record_id>/archive', 'material-archive'),
+    ('materials/<uuid:record_id>/add-stock', 'add-stock'), ('materials/<uuid:record_id>/count', 'count'),
+    ('usage', 'usage'), ('categories', 'categories'), ('categories/<uuid:record_id>', 'categories'),
+    ('suppliers', 'suppliers'), ('suppliers/<uuid:record_id>', 'suppliers'),
+    ('suppliers/<uuid:record_id>/archive', 'supplier-archive'),
+    ('purchases', 'purchases'), ('purchases/<uuid:record_id>', 'purchases'),
+    ('purchases/<uuid:record_id>/receive', 'receive'), ('purchases/<uuid:record_id>/prices', 'prices'),
+    ('expiry', 'expiry'), ('batches', 'batches'), ('alerts', 'alerts'), ('settings', 'settings'), ('reports', 'reports'),
+    ('recipe-links', 'recipes'), ('recipe-deductions', 'recipe-deductions'), ('served-item-dispositions', 'dispositions'),
+    ('served-item-dispositions/<int:record_id>', 'dispositions'), ('image-generation', 'image-generation'), ('material-image', 'image-generation'),
+]
+
+urlpatterns = [path(route + suffix, InventoryView.as_view(resource=resource)) for route, resource in routes for suffix in ('', '/')]

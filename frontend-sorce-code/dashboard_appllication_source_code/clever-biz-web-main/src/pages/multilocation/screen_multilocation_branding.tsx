@@ -393,7 +393,7 @@ function ColorField({ label, required = false, value, onChange }: ColorFieldProp
       <div className="flex items-center gap-2">
         <input
           type="color"
-          className="w-10 h-10 rounded-lg border border-slate-200 cursor-pointer p-0.5 bg-white"
+          className="brand-color-input w-10 h-10 rounded-lg border border-slate-200 cursor-pointer p-0 bg-white"
           value={pickerValue}
           onChange={(event) => onChange(event.target.value)}
         />
@@ -854,7 +854,7 @@ function PhonePreview({ brand, previewEnabled }: PhonePreviewProps) {
       </div>
 
       {!previewEnabled ? (
-        <p className="text-[10px] text-slate-500 text-center mt-2">Preview is off — showing default platform style</p>
+        <p className="text-[10px] text-slate-500 text-center mt-2">Preview is off, showing default platform style</p>
       ) : null}
 
       <div className="mt-3 space-y-1.5">
@@ -1059,7 +1059,7 @@ export default function ScreenMultiLocationBranding() {
         setField("coverImageUrl", compressed);
       }
     } catch {
-      alert("Could not process image — please try a different file.");
+      alert("Could not process image, please try a different file.");
     } finally {
       setProcessing(false);
     }
@@ -1279,7 +1279,7 @@ export default function ScreenMultiLocationBranding() {
                 >
                   {THEME_PRESETS.map((preset) => (
                     <option key={preset.value} value={preset.value}>
-                      {preset.label} — {preset.description}
+                      {preset.label}, {preset.description}
                     </option>
                   ))}
                 </select>
@@ -1382,7 +1382,7 @@ export default function ScreenMultiLocationBranding() {
               <h2 className="font-semibold text-slate-900">Google Reviews</h2>
             </div>
             <p className="text-xs text-slate-500 -mt-2 mb-4">
-              Paste your Google review link here. Customers will see a "Leave a Review" button on the thank-you screen after paying — it
+              Paste your Google review link here. Customers will see a "Leave a Review" button on the thank-you screen after paying, it
               will open directly to your Google review page.
             </p>
 

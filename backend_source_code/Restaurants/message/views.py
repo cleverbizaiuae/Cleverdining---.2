@@ -8,118 +8,78 @@ from .models import ChatMessage, UnreadCount
 from django.db.models import Q
 from .serializers import ChatMessageSerializer
 from accounts.permissions import IsAllowedRole
+from rest_framework.exceptions import PermissionDenied
+from rest_framework.permissions import AllowAny, IsAuthenticated
+
+
+def _chat_restaurant_ids(user):
+    if not user or not user.is_authenticated:
+        return []
+    role = getattr(user, 'role', None)
+    if role == 'owner':
+        return list(user.restaurants.values_list('id', flat=True))
+    if role in ['staff', 'chef', 'manager']:
+        from accounts.models import ChefStaff
+        return list(
+            ChefStaff.objects.filter(user=user).exclude(action='hold').values_list('restaurant_id', flat=True)
+        )
+    return []
 
 class ChatMessageViewSet(ModelViewSet):
     queryset = ChatMessage.objects.all()
     serializer_class = ChatMessageSerializer
-    permission_classes = [permissions.AllowAny]
-    authentication_classes = [] # DISABLE AUTH: Prevent 500s from Token/User lookup crashes
     pagination_class = None
 
-    # Removed get_authenticators override as authentication_classes=[] handles it globally for this view
-
-
-    def handle_exception(self, exc):
-        """
-        Ultimate Safety Net: Catch ALL exceptions (Permissions, Throttling, Unexpected)
-        and return empty list to prevent 500 crashes.
-        """
-        import traceback
-        import sys
-        print(f"CRITICAL HANDLE_EXCEPTION in ChatMessageViewSet: {exc}", file=sys.stderr)
-        traceback.print_exc()
-        # Force return 200 OK with empty list
-        return Response([], status=200)
-
-    def list(self, request, *args, **kwargs):
-        # We still keep local try-catch but handle_exception is the real fallback
-        try:
-            return super().list(request, *args, **kwargs)
-        except Exception as e:
-            return self.handle_exception(e)
+    def get_permissions(self):
+        permission_classes = [AllowAny] if self.action == 'list' else [IsAuthenticated]
+        return [permission() for permission in permission_classes]
 
 
     def get_queryset(self):
-        # FIX: Strict Null-Safety
-        queryset = super().get_queryset()
-        qs = ChatMessage.objects.none() # Default to Avoid UnboundLocalError
-        
-        try:
-            # 1. Extract Parameters Safely
-            device_id = self.request.query_params.get('device_id')
-            restaurant_id = self.request.query_params.get('restaurant_id')
-            session_token = self.request.headers.get('X-Guest-Session-Token')
-            user = self.request.user
+        queryset = super().get_queryset().select_related('device', 'restaurant', 'guest_session')
+        device_id = self.request.query_params.get('device_id')
+        restaurant_id = self.request.query_params.get('restaurant_id')
+        session_token = self.request.headers.get('X-Guest-Session-Token')
+        user = self.request.user
 
-            # 2. Logic Cascade (Priority: Auth > Session > Device Fallback)
-
-            # A. Authenticated Staff/Owner
-            if user.is_authenticated and hasattr(user, 'role') and getattr(user, 'role', None) in ['owner', 'staff', 'chef', 'manager']:
-                 if self.action == 'list':
-                    if device_id:
-                        qs = queryset.filter(device_id=device_id)
-                        if restaurant_id:
-                            qs = qs.filter(restaurant_id=restaurant_id)
-                        
-                        # Filter by active guest session to only show current conversation
-                        from device.models import GuestSession
-                        active_session = GuestSession.objects.filter(
-                            device_id=device_id, 
-                            is_active=True
-                        ).order_by('-created_at').first()
-                        
-                        if active_session:
-                            # Only show messages from the current session
-                            qs = qs.filter(timestamp__gte=active_session.created_at)
-                            return qs.order_by('timestamp')
-                        else:
-                            # If no active session, show NO messages (Clean Dashboard)
-                            return ChatMessage.objects.none()
-
-            # B. Guest Session (Token Provided)
-            if session_token:
+        if user.is_authenticated:
+            restaurant_ids = _chat_restaurant_ids(user)
+            if not restaurant_ids:
+                return ChatMessage.objects.none()
+            queryset = queryset.filter(restaurant_id__in=restaurant_ids)
+            if restaurant_id:
+                queryset = queryset.filter(restaurant_id=restaurant_id)
+            if device_id:
+                queryset = queryset.filter(device_id=device_id)
                 from device.models import GuestSession
-                try:
-                    session = GuestSession.objects.filter(session_token=session_token).first()
-                    if session:
-                        # Optimized Access
-                        qs = queryset.filter(
-                            device=session.device, 
-                            timestamp__gte=session.created_at
-                        ).order_by('timestamp')
-                        return qs
-                except Exception:
-                    pass 
+                active_session = GuestSession.objects.filter(
+                    device_id=device_id,
+                    device__restaurant_id__in=restaurant_ids,
+                    is_active=True,
+                ).order_by('-created_at').first()
+                return queryset.filter(guest_session=active_session).order_by('timestamp') if active_session else ChatMessage.objects.none()
+            return queryset.order_by('timestamp')
 
-            # C. Device ID Fallback (Requested by User: "If device_id exists -> use it")
-            # Only allow if explicitly requested (e.g. public/kiosk mode or lost token recovery)
-            # We strictly filter by restaurant_id too to prevent data leaks across restaurants
-            if device_id and restaurant_id:
-                 qs = queryset.filter(
-                     device_id=device_id,
-                     restaurant_id=restaurant_id
-                 ).order_by('timestamp')
-                 return qs
+        if session_token:
+            from device.models import GuestSession
+            session = GuestSession.objects.filter(session_token=session_token, is_active=True).first()
+            if session and (not device_id or str(session.device_id) == str(device_id)):
+                return queryset.filter(guest_session=session, device=session.device).order_by('timestamp')
 
-            # D. Fallthrough
-            return qs
-
-        except Exception as e:
-            import traceback
-            import sys
-            print(f"CRITICAL ERROR in ChatMessageViewSet.get_queryset: {e}", file=sys.stderr)
-            traceback.print_exc()
-            return ChatMessage.objects.none()
+        return ChatMessage.objects.none()
 
     def perform_update(self, serializer):
-        if self.get_object().sender != self.request.user:
+        message = self.get_object()
+        if message.restaurant_id not in _chat_restaurant_ids(self.request.user):
+            raise PermissionDenied("You cannot update messages for this restaurant.")
+        if message.sender != self.request.user:
             raise PermissionDenied("You can only update your own messages.")
         serializer.save()
 
     def destroy(self, request, *args, **kwargs):
         message = self.get_object()
-        if message.sender != request.user:
-            raise PermissionDenied("You can only delete your own messages.")
+        if message.restaurant_id not in _chat_restaurant_ids(request.user):
+            raise PermissionDenied("You cannot delete messages for this restaurant.")
         return super().destroy(request, *args, **kwargs)
         
     @action(detail=False, methods=['post'], url_path='mark-all-read')
@@ -200,9 +160,15 @@ class ChatMessageViewSet(ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='unread-count')
     def unread_count(self, request):
-        # EMERGENCY DAMAGE CONTROL: Hardcode 0 to prevent 504 Timeouts
-        # This endpoint was causing DB locks/timeouts blocking the entire chat system.
-        return Response({'unread_count': 0})
+        restaurant_ids = _chat_restaurant_ids(request.user)
+        return Response({
+            'unread_count': ChatMessage.objects.filter(
+                restaurant_id__in=restaurant_ids,
+                is_read=False,
+                is_from_device=True,
+                guest_session__is_active=True,
+            ).count()
+        })
 
     @action(detail=False, methods=['post'], url_path='clear-chat')
     def clear_chat(self, request):
@@ -356,7 +322,7 @@ class MarkAllReadView(APIView):
                 restaurant_ids = list(user.restaurants.values_list('id', flat=True)) if hasattr(user, 'restaurants') else []
             elif getattr(user, 'role', '') in ['staff', 'chef', 'manager']:
                 from accounts.models import ChefStaff
-                cs = ChefStaff.objects.filter(user=user, action='accepted').first()
+                cs = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if cs:
                     restaurant_ids = [cs.restaurant_id]
                 else:
@@ -405,7 +371,7 @@ class ClearChatView(APIView):
                     restaurant_ids = list(user.restaurants.values_list('id', flat=True))
             elif getattr(user, 'role', '') in ['staff', 'chef', 'manager']:
                 from accounts.models import ChefStaff
-                cs = ChefStaff.objects.filter(user=user, action='accepted').first()
+                cs = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if cs:
                     restaurant_ids = [cs.restaurant_id]
                 else:

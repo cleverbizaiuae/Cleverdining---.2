@@ -1,0 +1,36 @@
+# Clever Dining operations acceptance
+
+This run follows the [first final audit](../final-acceptance-audit/verification.md) and the [Phase 8 check](../phase8-replication/verification.md). It supersedes the earlier list of remaining work. The Replit audit describes six areas from source. It lacks authenticated reference runs. All screenshots linked below are from local Chrome using synthetic records.
+
+## Results
+
+| Area | Verified locally | Evidence |
+| --- | --- | --- |
+| Cashier refunds | Cashier requested a full receipt refund, a separate manager approved, the cashier confirmed cash returned, and both shifts closed with zero variance. The QR return was AED 55 and Table Service was AED 10. API tests covered a previous shift, rejection and resubmission, unauthorized reviewers, duplicate approval and payout, and a terminal reversal reference. | [Approval](screenshots/approvals-ts-320.png) · [QR X report](screenshots/cashier-qr-768.png) · [Table Service X report](screenshots/cashier-ts-768.png) |
+| Tills and billing | Reopened receipts in both portals, saved terminal labels and paper width, and checked X and Z reports. QR equal shares paid AED 20 twice. Item selections paid AED 15 twice. The manager approved a separate AED 5 discount and an AED 15 void. Automated checks covered the final cent, changed split on retry, and receipt search across more than 200 payments. | [Selected items](screenshots/split-items-320.png) · [Adjustment](screenshots/discount-768.png) · [Receipt lookup](screenshots/lookup-qr-768.png) |
+| Guest order | Opened a phone QR link, recorded guest details, retried a lost response, checked desktop session isolation, advanced Kitchen and Bar separately, requested assistance, paid cash at the till and reached Thank You. Checked the request was resolved in PostgreSQL. | [Paid guest](screenshots/guest-cash-thank-you.png) |
+| Packages and licences | Edited and reloaded the catalogue and assigned Growth. The UAE annual projection was AED 7,188. A one-year term beginning 29 February 2024 ended 28 February 2025. Checked expired and overdue display. API tests exercised local-date boundaries, anonymous and owner denials and the Inventory API across Starter → Growth → Starter → Growth. Saved, opened and cleared the support contact link without sending a message. | [Catalogue](screenshots/packages-768.png) · [Licence](screenshots/final-licences-768.png) |
+| Multi-location | Super Admin enabled a group. Owner changed its details, provisioned a UK site with branding and a menu, edited, reloaded and removed that empty test site. Checked linked sites, directory, reporting and the staff portal alias. Tests denied access to another owner's site and protected existing locations. | [Create](screenshots/create-320.png) · [Locations](screenshots/locations-768.png) |
+| CRM and reservations | Edited a profile with gender, tag, allergies and notes, redeemed points, qualified a lead, opened reservation setup, history and creation, and exported payments. API tests covered consent and scoped game records. Reservation conflict and lifecycle tests ran in the full suite. | [Reservation setup](screenshots/reservation-setup-320.png) · [Payments](screenshots/manager-Payments-320.png) |
+
+## Browser coverage
+
+The viewport checks used 320×640, 390×844, 768×1024, 1024×768, 1440×900 and 1920×1080. They measured page overflow and off-screen main controls outside intentional scroll areas. The final 17-route sweep covered Manager Dashboard, Orders, Reservations, Messages, Management, Customers, Tables, Leads, Payments, AI Upsell, Branding, Inventory and Recipes plus Super Admin Dashboard, Management, Integrations and CRM. Additional runs covered the operational screens above and [Waiter](screenshots/staff-320.png), [Kitchen](screenshots/chef-320.png) and [Bar](screenshots/bartender-320.png).
+
+After correcting a clipped webhook button and an overlapping Kitchen header, the repeated checks recorded no overflow or uncaught page errors. Kitchen also passed large text, status tabs, sound controls, ticket dialog, recipe navigation and logout. With sound controls visible, the board retained an 18 px gap below its header at widths 320, 375, 667, 844, 1024, 1120 and 1440. The 667 and 844 checks used landscape phones.
+
+These checks sample workflows and viewport sizes. They cannot establish full coverage of every button, empty state, browser, device or breakpoint. Browser runs used local services with synthetic data. The staff sweep blocked external requests and WebSockets. Multiple server processes and real devices were outside this run.
+
+## Reproducibility
+
+- Applied the included migrations to a disposable PostgreSQL copy and ran Django tests against a fresh test database. From the backend directory with isolated settings, `python manage.py test --noinput` passed **170 tests**, `python manage.py check` reported no issues and `python manage.py makemigrations --check --dry-run` found no changes. Key tests are [tills](../../backend_source_code/Restaurants/payment/test_till.py), [administration](../../backend_source_code/Restaurants/owners/test_operations.py) and [CRM](../../backend_source_code/Restaurants/customer/test_crm_audit.py).
+- Both dashboard and guest `npm run build` passed. Targeted ESLint on the new operational screens, cashier, contact hook and multi-location layout passed. Git whitespace checks passed.
+- Two local production builds exercised dashboard worker replacement, a new offline tab after warmup and a cache review. Chrome loaded the login form and the 34 cached entries contained no API or session records. This verifies the offline shell only.
+- Apply the new Django migrations before starting upgraded code. This run made no production changes.
+
+## Decisions and limits
+
+- Refunds reverse one whole receipt, which can itself be a partial tender. The original cashier confirms the payout in an open shift after manager or owner approval. Refunds reconcile recorded balances and reverse paid-visit credit. Closed guest sessions stay closed. A card reversal records an externally completed transaction. No actual terminal, hosted cashier charge, provider refund or printer/drawer command was issued. Browser receipt previews were tested.
+- An assigned licence controls Inventory and Recipes. Existing subscriptions supply fallback access until assignment. Expiry is informational and projected amounts do not charge customers. The catalogue includes UAE, UK and Ireland. The existing restaurant model supports new group sites in UAE and UK. Group defaults apply when creating sites. Removal is restricted to empty group-created sites and requires another remaining site.
+- Group team writes return HTTP 409 pending verified invitations, as described by Replit. Group Places and AI analysis show an unavailable state. WhatsApp delivery was not exercised. Loyalty redemption debits points with a reference and does not apply an invoice discount. Automatic customer tags use local visit counts.
+- Stock is still deducted once at Served. Inventory retains 10 Manager tabs and 7 Chef tabs pending product confirmation. See the [Replit evidence request](replit-evidence.md) for remaining source, provider and visual questions.

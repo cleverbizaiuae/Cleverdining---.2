@@ -114,6 +114,7 @@ class Payment(models.Model):
         ('sumup', 'SumUp'),
         ('square', 'Square'),
         ('cash', 'Cash'),
+        ('manual_card', 'Card terminal (recorded)'),
         ('apple_pay', 'Apple Pay'),
         ('google_pay', 'Google Pay'),
     ]
@@ -141,6 +142,7 @@ class Payment(models.Model):
         max_length=20,
         choices=[
             ('completed', 'Completed'),
+            ('refunded', 'Refunded'),
             ('failed', 'Failed'),
             ('pending', 'Pending'),
             ('cancelled', 'Cancelled'),
@@ -462,3 +464,6 @@ class PaymentGateway(models.Model):
     def __str__(self):
         return f"{self.provider} - {self.restaurant.resturent_name}"
     
+
+# Register the portalled till and its immutable entries with Django.
+from .till_models import TillEntry, TillShift  # noqa: E402,F401

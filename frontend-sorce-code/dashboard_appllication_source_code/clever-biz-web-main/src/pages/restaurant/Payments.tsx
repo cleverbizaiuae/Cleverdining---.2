@@ -265,9 +265,14 @@ export const Payments = () => {
             const list = selectedPayments.size > 0 ? payments.filter(p => selectedPayments.has(p.id)) : filteredPayments;
             const headers = ["ID", "Order ID", "Table", "Amount", "Provider", "Status", "Date"];
             const rows = list.map(p => [p.id, p.order_id, p.table_name, p.amount, p.provider, p.status, new Date(p.created_at).toISOString()]);
-            const csv = "data:text/csv;charset=utf-8," + [headers.join(","), ...rows.map(r => r.join(","))].join("\n");
+            const escapeCell = (value: unknown) => {
+                const text = String(value ?? "");
+                const safe = /^[=+@-]/.test(text.trimStart()) ? "'" + text : text;
+                return '"' + safe.replace(/"/g, '""') + '"';
+            };
+            const csv = [headers.join(","), ...rows.map(row => row.map(escapeCell).join(","))].join("\r\n");
             const link = document.createElement("a");
-            link.href = encodeURI(csv);
+            link.href = "data:text/csv;charset=utf-8," + encodeURIComponent(csv);
             link.download = `payments_${new Date().toISOString().slice(0, 10)}.csv`;
             link.click();
             toast.success("Export successful");
@@ -400,15 +405,15 @@ export const Payments = () => {
                         </button>
                         <button
                             onClick={handleExportCSV}
-                            disabled={selectedPayments.size === 0}
+                            disabled={!filteredPayments.length && !selectedPayments.size}
                             className="flex h-10 items-center gap-2 rounded-lg bg-[#0055FE] px-4 text-sm font-medium text-white transition-colors hover:bg-[#0044CC] disabled:cursor-not-allowed disabled:bg-[#0055FE]/45"
                         >
-                            <Download size={15} /> Export Selected ({selectedPayments.size})
+                            <Download size={15} /> {selectedPayments.size ? "Export selected ("+selectedPayments.size+")" : "Export visible"}
                         </button>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                        <select value={filter} onChange={(event) => setFilter(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-600 outline-none focus:border-[#0055FE]">
+                    <div className="flex flex-wrap items-center gap-3">
+                        <select aria-label="Payment status" value={filter} onChange={(event) => setFilter(event.target.value)} className="h-10 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-600 outline-none focus:border-[#0055FE]">
                             <option value="all">All statuses</option>
                             <option value="completed">Completed</option>
                             <option value="pending">Pending</option>
@@ -418,7 +423,7 @@ export const Payments = () => {
                         </select>
                         <div className="relative">
                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
-                            <input type="text" placeholder="Search payments" value={search} onChange={e => setSearch(e.target.value)} className="h-10 w-48 rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm outline-none focus:border-[#0055FE]" />
+                            <input type="text" placeholder="Search payments" value={search} onChange={e => setSearch(e.target.value)} className="h-10 w-full sm:w-48 rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm outline-none focus:border-[#0055FE]" />
                         </div>
                     </div>
                 </div>

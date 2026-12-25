@@ -1,8 +1,10 @@
 from unittest.mock import patch
+from datetime import timedelta
 
 from django.db import connection
 from django.test import TestCase
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 from rest_framework.test import APIClient, APIRequestFactory, force_authenticate
 
 from accounts.models import ChefStaff, User
@@ -200,6 +202,38 @@ class ResolveTableSessionIsolationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json()["is_resumed"])
         self.assertEqual(response.json()["guest_session_id"], active_session.id)
+
+    def test_idle_session_without_orders_expires_before_table_stats_are_counted(self):
+        session = GuestSession.objects.create(
+            device=self.device,
+            session_token="idle-session",
+            expires_at=timezone.now() - timedelta(minutes=1),
+        )
+        self.client.force_authenticate(self.owner)
+
+        response = self.client.get("/owners/devices/stats/")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["active_devices"], 0)
+        session.refresh_from_db()
+        self.assertFalse(session.is_active)
+
+    def test_heartbeat_extends_live_guest_session(self):
+        session = GuestSession.objects.create(
+            device=self.device,
+            session_token="heartbeat-session",
+            expires_at=timezone.now() + timedelta(minutes=1),
+        )
+
+        response = self.client.post(
+            "/api/customer/session/heartbeat/",
+            {"session_token": session.session_token},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        session.refresh_from_db()
+        self.assertGreater(session.expires_at, timezone.now() + timedelta(minutes=14))
 
 
 class ActiveSessionMessageStateTests(TestCase):

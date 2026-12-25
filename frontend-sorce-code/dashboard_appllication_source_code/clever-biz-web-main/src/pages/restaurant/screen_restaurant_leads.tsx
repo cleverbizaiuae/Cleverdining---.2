@@ -138,7 +138,7 @@ export default function ScreenRestaurantLeads() {
     return matchesSearch && matchesStatus;
   }), [leads, query, status]);
 
-  const selected = leads.find((lead) => lead.id === selectedId) || filtered[0] || leads[0];
+  const selected = filtered.find((lead) => lead.id === selectedId) || filtered[0];
   const newToday = leads.filter((lead) => lead.status === "new" && lead.firstSeen === today()).length;
   const converted = leads.filter((lead) => lead.status === "converted").length;
   const totalAttempts = leads.reduce((sum, lead) => sum + lead.totalReservationAttempts, 0);
@@ -149,6 +149,7 @@ export default function ScreenRestaurantLeads() {
 
   const updateStatus = async (leadId: string, nextStatus: LeadStatus) => {
     const previous = leads;
+    setError("");
     setUpdatingId(leadId);
     setLeads((prev) => prev.map((lead) => lead.id === leadId ? { ...lead, status: nextStatus, lastSeen: today() } : lead));
     try {
@@ -215,22 +216,22 @@ export default function ScreenRestaurantLeads() {
           ) : (
             <div className="grid gap-3">
               {filtered.map((lead) => (
-                <button
+                <article
                   key={lead.id}
-                  onClick={() => setSelectedId(lead.id)}
                   className={`rounded-2xl border p-4 text-left transition-colors hover:border-[#0055FE]/40 hover:bg-[#0055FE]/5 ${selected?.id === lead.id ? "border-[#0055FE]/40 bg-[#0055FE]/5" : "border-slate-200 bg-white"}`}
                 >
                   <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <p className="font-semibold text-slate-900">{lead.name}</p>
+                        <button className="font-semibold text-blue-700 hover:underline" onClick={()=>setSelectedId(lead.id)}>{lead.name}</button>
                         <span className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${statusStyles[lead.status]}`}>{statusLabels[lead.status]}</span>
                       </div>
                       <p className="mt-1 text-xs text-slate-500">{lead.phone} · {lead.source} · Last seen {lead.lastSeen}</p>
                     </div>
                     <select
+                      aria-label={"Status for "+lead.name}
                       value={lead.status}
-                      disabled={updatingId === lead.id}
+                      disabled={!!updatingId}
                       onChange={(event) => {
                         event.stopPropagation();
                         updateStatus(lead.id, event.target.value as LeadStatus);
@@ -246,7 +247,7 @@ export default function ScreenRestaurantLeads() {
                       {lead.tags.map((tag) => <span key={tag} className="rounded-full bg-slate-100 px-2 py-1 text-[10px] font-semibold text-slate-500">#{tag}</span>)}
                     </div>
                   )}
-                </button>
+                </article>
               ))}
             </div>
           )}

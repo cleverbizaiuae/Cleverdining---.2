@@ -2,7 +2,7 @@ import { ChefAvatar } from "../components/icons";
 
 const ScreenHome = () => {
   return (
-    <div className="h-screen  flex flex-col justify-between items-center px-1 mt-2 overflow-y-hidden">
+    <div className="min-h-[100dvh] flex flex-col justify-between items-center px-1 mt-2">
       {/* Top section - REMOVED */}
 
       {/* Chef Avatar */}

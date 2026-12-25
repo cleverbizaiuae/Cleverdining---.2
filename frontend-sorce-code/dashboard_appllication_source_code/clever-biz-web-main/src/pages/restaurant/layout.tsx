@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, useContext, Suspense } from 'react';
 import { Outlet, useLocation, useNavigate, Link } from 'react-router';
 import { WebSocketContext } from '@/hooks/WebSocketProvider';
 import { useOwner } from '@/context/ownerContext';
+import { getStaffLoginPath, MANAGER_DASHBOARD_BASES, MANAGER_DASHBOARD_PATHS } from '@/lib/auth';
+import { inventoryPath, useInventoryFeature, useInventoryScope } from './inventory';
 import {
   LayoutDashboard,
   ClipboardList,
@@ -18,6 +20,8 @@ import {
   ChevronLeft,
   ChevronRight,
   UserCircle,
+  Boxes,
+  BookOpen,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -67,7 +71,11 @@ const MENU_ITEMS: MenuItem[] = [
   { icon: CalendarDays, label: 'Reservation', path: '/reservations', matchType: 'startsWith', roles: ['owner', 'manager', 'staff'] },
   { icon: MessageSquare, label: 'Messages', path: '/messages', matchType: 'startsWith', roles: ['owner', 'manager', 'staff', 'chef'] },
   { icon: Users, label: 'Management', path: '/management', matchType: 'startsWith', roles: ['owner', 'manager'] },
+  { icon: Users, label: 'Customers', path: '/crm', matchType: 'startsWith', roles: ['owner', 'manager'] },
   { icon: LayoutGrid, label: 'Tables', path: '/devices', matchType: 'startsWith', roles: ['owner', 'manager'] },
+  { icon: Wallet, label: 'Refunds', path: '/refunds', matchType: 'startsWith', roles: ['owner', 'manager'] },
+  { icon: LayoutGrid, label: 'Locations', path: '/multilocation', matchType: 'startsWith', roles: ['owner', 'manager'] },
+  { icon: Users, label: 'Leads', path: '/leads', matchType: 'startsWith', roles: ['owner', 'manager'] },
   { icon: Wallet, label: 'Payments', path: '/payments', matchType: 'startsWith', roles: ['owner', 'manager'] },
   { icon: Sparkles, label: 'AI Upsell', path: '/ai-upsell', matchType: 'startsWith', roles: ['owner', 'manager'] },
   { icon: Palette, label: 'Branding', path: '/branding', matchType: 'startsWith', roles: ['owner', 'manager'] },
@@ -135,16 +143,11 @@ const RestaurantLayout = () => {
   const isChefAliasDashboard = location.pathname.startsWith('/chefadmindashboard');
   const isStaffDashboard = isStaffAliasDashboard || location.pathname.startsWith('/staff');
   const isChefDashboard = isChefAliasDashboard || location.pathname.startsWith('/chef');
-  const isManagerDashboard = location.pathname.startsWith('/manageradmindashboard');
-  const isLegacyAdminDashboard = location.pathname.startsWith('/admindashboard');
-
-  let basePath = '/restaurant';
+  let basePath = MANAGER_DASHBOARD_BASES.find(path => location.pathname === path || location.pathname.startsWith(path + '/')) ?? '/restaurant';
   if (isStaffAliasDashboard) basePath = '/staffadmindashboard';
   else if (isStaffDashboard) basePath = '/staff';
   if (isChefAliasDashboard) basePath = '/chefadmindashboard';
   else if (isChefDashboard) basePath = '/chef';
-  if (isManagerDashboard) basePath = '/manageradmindashboard';
-  if (isLegacyAdminDashboard) basePath = '/admindashboard';
 
   useEffect(() => {
     localStorage.setItem("adminSidebarCollapsed", String(sidebarCollapsed));
@@ -153,11 +156,11 @@ const RestaurantLayout = () => {
   const handleLogout = () => {
     localStorage.clear();
     toast.success("Logged out successfully");
-    navigate('/adminlogin');
+    navigate(getStaffLoginPath('/adminlogin'), { replace: true });
   };
 
   const isActive = (item: MenuItem) => {
-    const fullPath = item.path === '' ? basePath : `${basePath}${item.path}`;
+    const fullPath = item.path === '/multilocation' ? item.path : item.path === '' ? basePath : /^\/(?:ts|qr)\//.test(item.path) ? item.path : `${basePath}${item.path}`;
     const legacyUpsellPath = `${basePath}/upsell`;
 
     // Explicitly handle root path matching for dashboard/orders
@@ -177,7 +180,7 @@ const RestaurantLayout = () => {
   const getPageTitle = () => {
     // Find active item
     const activeItem = filteredItems.find(item => {
-      const fullPath = item.path === '' ? basePath : `${basePath}${item.path}`;
+      const fullPath = item.path === '/multilocation' ? item.path : item.path === '' ? basePath : /^\/(?:ts|qr)\//.test(item.path) ? item.path : `${basePath}${item.path}`;
       if (item.path === '' && location.pathname === basePath) return true;
       if (item.path === '/ai-upsell' && location.pathname.startsWith(`${basePath}/upsell`)) return true;
       return location.pathname.startsWith(fullPath) && item.path !== '';
@@ -191,7 +194,19 @@ const RestaurantLayout = () => {
     return "Dashboard";
   };
 
-  const filteredItems = MENU_ITEMS.filter(item => item.roles.includes(currentRole));
+  const inventoryPortal = getStaffLoginPath().startsWith('/ts/') ? 'ts' : 'qr';
+  const inventoryAccess = useInventoryScope(inventoryPortal);
+  const inventory = useInventoryFeature(inventoryAccess.scope, ['owner', 'manager', 'chef'].includes(currentRole));
+  const inventoryUrl = inventoryPath(inventoryPortal, currentRole !== 'chef');
+  const filteredItems = MENU_ITEMS.filter(item => item.roles.includes(currentRole)).map(item =>
+    item.path === '/orders' && inventoryPortal === 'ts' && (currentRole === 'owner' || currentRole === 'manager')
+      ? { ...item, path: `${MANAGER_DASHBOARD_PATHS.ts}/orders` } : item);
+  if (inventory.data?.entitled && inventory.data.enabled) {
+    filteredItems.push({ icon: Boxes, label: 'Inventory', path: inventoryUrl, matchType: 'exact', roles: [] });
+  }
+  if (inventory.data?.entitled && inventory.data.recipesEnabled) {
+    filteredItems.push({ icon: BookOpen, label: 'Recipes', path: inventoryUrl.replace(/inventory$/, 'recipes'), matchType: 'exact', roles: [] });
+  }
 
   useEffect(() => {
     const connection = (navigator as Navigator & {
@@ -269,7 +284,7 @@ const RestaurantLayout = () => {
         {/* Navigation */}
         <div className={`${sidebarCollapsed ? "px-3" : "p-4"} py-4 space-y-2 overflow-y-auto h-[calc(100vh-160px)]`}>
           {filteredItems.map((item) => {
-            const fullPath = item.path === '' ? basePath : `${basePath}${item.path}`;
+            const fullPath = item.path === '/multilocation' ? item.path : item.path === '' ? basePath : /^\/(?:ts|qr)\//.test(item.path) ? item.path : `${basePath}${item.path}`;
             const active = isActive(item);
             return (
               <Link
