@@ -17,7 +17,6 @@ from django.utils.timezone import now
 from django.db.models import Sum, Count, Q
 from calendar import month_name
 from restaurant.models import BrandConfig, Restaurant
-from restaurant.inventory_stock import deduct_served
 from accounts.models import ChefStaff
 from asgiref.sync import async_to_sync
 # date 
@@ -311,6 +310,7 @@ class ConfirmCashPaymentAPIView(APIView):
                 o.status = 'delivered'
             o.amount_paid = o.total_price
             o.payment_status = 'paid'
+            o.paid_by = request.user
             o.save(update_fields=['status', 'amount_paid', 'payment_status', 'updated_time'])
             
             # CREATE PAYMENT RECORD
@@ -709,13 +709,10 @@ def _set_order_status(order, new_status, actor, legacy_kitchen=False):
         if blocked is not None:
             return order, blocked
 
-    previous_status = order.status
     order.status = new_status
     if new_status == 'cancelled':
         _cancel_pending_payments(order)
     order.save(update_fields=['status', 'payment_status', 'updated_time'])
-    if new_status == 'delivered' and previous_status != 'delivered' and order.guest_session_id:
-        deduct_served(order, 'qr', actor)
 
     station_status = QrStationTicket.Status
     lane = {'pending': station_status.PENDING, 'preparing': station_status.PREPARING,

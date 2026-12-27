@@ -13,6 +13,8 @@ routes = [
     ('purchases', 'purchases'), ('purchases/<uuid:record_id>', 'purchases'),
     ('purchases/<uuid:record_id>/receive', 'receive'), ('purchases/<uuid:record_id>/prices', 'prices'),
     ('expiry', 'expiry'), ('batches', 'batches'), ('alerts', 'alerts'), ('settings', 'settings'), ('reports', 'reports'),
+    ('setup', 'setup'), ('start-tracking', 'start-tracking'), ('untracked-items', 'untracked-items'),
+    ('unpaid-orders', 'unpaid-orders'), ('dish-use', 'dish-use'), ('prep', 'prep'),
     ('recipe-links', 'recipes'), ('recipe-deductions', 'recipe-deductions'), ('served-item-dispositions', 'dispositions'),
     ('served-item-dispositions/<int:record_id>', 'dispositions'), ('image-generation', 'image-generation'), ('material-image', 'image-generation'),
 ]

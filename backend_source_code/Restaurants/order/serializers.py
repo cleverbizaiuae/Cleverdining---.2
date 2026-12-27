@@ -80,7 +80,7 @@ class OrderCreateSerializerFixed(serializers.ModelSerializer):
             entry['item'].pk for entry in order_items_data
         ]).in_bulk()
         lines = []
-        snapshots = snapshots_for(restaurant, catalog) if order.guest_session_id else {}
+        snapshots = snapshots_for(restaurant, catalog)
 
         for item_data in order_items_data:
             item = catalog.get(item_data['item'].pk)

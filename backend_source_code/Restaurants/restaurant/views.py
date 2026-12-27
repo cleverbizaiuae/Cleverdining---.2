@@ -773,6 +773,16 @@ class BusinessDayViewSet(viewsets.ModelViewSet):
         # active orders: status NOT in ['completed', 'cancelled', 'rejected'] ??
         # Or just 'pending', 'preparing', 'ready', 'served'.
         # 'awaiting_cash' is also blocking.
+        from .inventory_access import Tracking, settings_for
+        from .inventory_tracking import stock_summary, unpaid_data, unpaid_orders
+        tracking = settings_for(restaurant).tracking_status == Tracking.ACTIVE
+        unpaid = [unpaid_data(row) for row in unpaid_orders(restaurant)] if tracking else []
+        if unpaid:
+            return Response({
+                "error": "Choose whether each unpaid order was served or never cooked before closing the day.",
+                "unpaid_orders": unpaid,
+            }, status=400)
+
         blocking_statuses = ['pending', 'preparing', 'ready', 'served', 'awaiting_cash']
         active_orders = Order.objects.filter(business_day=b_day, status__in=blocking_statuses)
         
@@ -852,7 +862,8 @@ class BusinessDayViewSet(viewsets.ModelViewSet):
             "message": "Business Day closed successfully.",
             "summary": {
                 "revenue": total_rev,
-                "orders": total_cnt
+                "orders": total_cnt,
+                **({"stock": stock_summary(restaurant, b_day.opened_at, b_day.closed_at)} if tracking else {}),
             }
         })
 from rest_framework.decorators import action

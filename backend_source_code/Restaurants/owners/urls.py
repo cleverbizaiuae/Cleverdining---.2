@@ -35,7 +35,7 @@ router.register('business-days', BusinessDayViewSet, basename='business-days')
 
 from .location_reports import LocationPerformanceView
 
-from .operations import Administration, GroupWorkspace, GroupTeam
+from .operations import Administration, GroupWorkspace, GroupTeam, InventoryHealth
 from payment.adjustments import AdjustmentReview
 from payment.reversals import ReversalReview
 
@@ -43,6 +43,7 @@ urlpatterns = [
     path('adjustments/', AdjustmentReview.as_view(http_method_names=['get'])),
     path('adjustments/<int:pk>/', AdjustmentReview.as_view(http_method_names=['post'])),
     path('administration/', Administration.as_view(http_method_names=['get'])),
+    path('administration/inventory-health/', InventoryHealth.as_view()),
     path('administration/<str:section>/<str:key>/', Administration.as_view(http_method_names=['put'])),
     path('group/', GroupWorkspace.as_view(http_method_names=['get','post','patch'])),
     path('group/locations/<int:pk>/', GroupWorkspace.as_view(http_method_names=['patch','delete'])),

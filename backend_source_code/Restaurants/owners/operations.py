@@ -19,7 +19,8 @@ from category.models import Category
 from order.models import UpsellSetting
 from order.service_orders import ServiceConflict
 from restaurant.inventory_models import InventorySettings
-from restaurant.inventory_stock import entitled
+from restaurant.inventory_access import plan_includes, settings_for, sync_tracking
+from restaurant.inventory_tracking import health
 from restaurant.models import (AdministrationEvent, BrandConfig, LocationGroup, OperationsLicence,
                                OperationsPackage, PlatformContact, Restaurant)
 from restaurant.region_config import resolve_region_defaults
@@ -50,6 +51,7 @@ def licence_data(location):
     licence = getattr(location, 'operations_licence', None)
     today = location.service_date()
     policy = getattr(location, 'inventory_settings', None) or InventorySettings(restaurant=location)
+    includes = plan_includes(location)
     if licence:
         start, end, term = licence.start, licence.end, licence.term
     else:
@@ -64,12 +66,20 @@ def licence_data(location):
     status = ('unassigned' if not end else 'expired' if end < today else
               'expiring_soon' if end <= today + timedelta(days=30) else 'active')
     return dict(id=location.pk, name=location.resturent_name, region=location.region,
-                package='Growth' if entitled(location) else 'Starter', start=start, end=end,
+                package=licence.package_id if licence else 'Growth' if location.plan in {'pro', 'enterprise'} else 'Starter', start=start, end=end,
                 term=term, status=status, currency=location.currency, today=today,
                 amount=str(licence.amount) if licence else '0.00', due=licence.due if licence else None,
                 frequency=licence.frequency if licence else 'monthly',
                 overdue=bool(licence and licence.amount and licence.due and licence.due < today),
-                inventory=policy.enabled, recipes=policy.recipes_enabled)
+                includesInventory=includes, inventory=includes and policy.enabled,
+                tracking=policy.tracking_status, trackingStartedAt=policy.tracking_started_at)
+
+
+def module_record(location):
+    """What the audit log keeps about a plan and its Inventory and Recipes switch."""
+    row, policy = licence_data(location), settings_for(location)
+    return {'package': row['package'], 'start': str(row['start']), 'end': str(row['end'] or ''), 'amount': row['amount'],
+            'frequency': row['frequency'], 'inventory': row['inventory'], 'tracking': policy.tracking_status}
 
 
 class PriceInput(serializers.Serializer):
@@ -97,8 +107,8 @@ class LicenceInput(serializers.Serializer):
     due = serializers.DateField(allow_null=True)
     amount = serializers.DecimalField(11, 2, min_value=0)
     frequency = serializers.ChoiceField(choices=['monthly', 'quarterly', 'annual', 'one_time'])
-    inventory = serializers.BooleanField()
-    recipes = serializers.BooleanField()
+    # One switch for the Inventory and Recipes module. Left out, it follows the plan.
+    inventory = serializers.BooleanField(required=False)
 
 
 class GroupInput(serializers.Serializer):
@@ -144,14 +154,15 @@ class Administration(APIView):
                                enabled=bool(group and group.enabled), count=owner.count))
         return Response(dict(
             contact=contact_data(),
-            packages=list(OperationsPackage.objects.order_by('-key').values('key', 'name', 'description', 'prices')),
+            packages=list(OperationsPackage.objects.order_by('-key').values(
+                'key', 'name', 'description', 'prices', 'includes_inventory')),
             licences=[dict(licence_data(row), city=row.city, phone=row.phone_number, location=row.location,
                            createdAt=row.created_at, accountStatus=row.status, tableCount=row.table_count,
                            qrCodes=row.qr_codes, paymentProcessor=row.payment_processor)
                       for row in Restaurant.objects.select_related(
-                'operations_licence', 'inventory_settings').order_by('resturent_name', 'pk')],
+                'operations_licence__package', 'inventory_settings').order_by('resturent_name', 'pk')],
             groups=groups, events=list(AdministrationEvent.objects.order_by('-pk').values(
-                'action', 'actor__email', 'restaurant__resturent_name', 'created_at')[:50]),
+                'action', 'actor__email', 'restaurant__resturent_name', 'created_at', 'before', 'after')[:50]),
         ))
 
     @transaction.atomic
@@ -165,28 +176,48 @@ class Administration(APIView):
             AdministrationEvent.objects.create(actor=request.user, action='Platform support contact updated')
         elif section == 'packages':
             package = get_object_or_404(OperationsPackage.objects.select_for_update(), pk=key)
-            for name, value in validate(PackageInput, request).items():
+            data = validate(PackageInput, request)
+            before = {name: getattr(package, name) for name in data}
+            for name, value in data.items():
                 setattr(package, name, value)
             package.save()
-            AdministrationEvent.objects.create(actor=request.user, action=f'{key} pricing and details saved')
+            AdministrationEvent.objects.create(actor=request.user, action=f'{key} pricing and details saved', before=before, after=data)
         elif section == 'licences' and key.isdigit():
             location = get_object_or_404(Restaurant.objects.select_for_update(), pk=key)
+            # Record a licence that had already lapsed before the new terms replace it.
+            sync_tracking(location)
+            before = module_record(location)
             data = validate(LicenceInput, request)
             data['end'] = data.get('end') or term_end(data['start'], data['term'])
             if data['end'] < data['start']:
                 raise ValidationError('Licence end cannot precede its start.')
             data['package_id'] = data.pop('package')
-            InventorySettings.objects.update_or_create(restaurant=location, defaults={
-                'enabled': data.pop('inventory'), 'recipes_enabled': data.pop('recipes')})
+            includes = OperationsPackage.objects.get(pk=data['package_id']).includes_inventory
+            enabled = data.pop('inventory', includes)
+            if enabled and not includes:
+                raise ValidationError('Inventory and Recipes: Not in this plan.')
+            InventorySettings.objects.update_or_create(restaurant=location, defaults={'enabled': enabled})
             OperationsLicence.objects.update_or_create(restaurant=location, defaults=data)
+            location = Restaurant.objects.get(pk=location.pk)
+            sync_tracking(location)
+            after = module_record(location)
             AdministrationEvent.objects.create(actor=request.user, restaurant=location,
-                action=f"{data['package_id']} licence saved through {data['end']}")
+                action=f"{data['package_id']} licence saved through {data['end']}", before=before, after=after)
         elif section == 'groups' and key.isdigit():
             owner = get_object_or_404(User.objects.select_for_update(), role='owner', pk=key, is_active=True)
             configure_group(owner, request.user, validate(GroupInput, request))
         else:
             raise ValidationError('Unknown administration record.')
         return Response({'saved': True})
+
+
+class InventoryHealth(APIView):
+    """Stock accuracy of every restaurant whose plan includes Inventory and Recipes."""
+    permission_classes = [IsAuthenticated, IsSuperAdmin]
+
+    def get(self, request):
+        rows = Restaurant.objects.select_related('operations_licence__package').order_by('resturent_name', 'pk')
+        return Response([health(row) for row in rows if plan_includes(row)], headers={'Cache-Control': 'no-store'})
 
 
 class LocationInput(serializers.Serializer):

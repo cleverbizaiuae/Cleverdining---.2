@@ -15,6 +15,8 @@ class Order(models.Model):
     amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     payment_status = models.CharField(max_length=50, choices=PAYMENT_STATUS, default='unpaid',blank=True,null=True)
     notes = models.TextField(blank=True, null=True)
+    # First time the whole order was paid. Kept if the payment is later refunded.
+    paid_at = models.DateTimeField(null=True, blank=True, editable=False)
     tip_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     tip_percentage = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     tip_type = models.CharField(max_length=20, choices=[('percentage','Percentage'), ('custom_amount','Custom Amount'), ('custom_percentage','Custom Percentage')], default='custom_amount', null=True, blank=True)

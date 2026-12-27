@@ -17,7 +17,8 @@ from category.models import Category
 from device.models import Device, Reservation
 from item.models import Item
 from restaurant.models import BrandConfig, Restaurant
-from restaurant.inventory_stock import deduct_served, snapshots_for
+from restaurant.inventory_stock import snapshots_for
+from restaurant.inventory_tracking import settle_free_tickets
 from .service_models import ServiceTableSession, ServiceTicket, ServiceTicketChange, ServiceTicketEvent, ServiceTicketLine
 
 
@@ -299,6 +300,7 @@ def close_table(request, table_id):
         raise ServiceConflict('Serve or cancel the open tickets before closing this table.')
     session.closed_at = timezone.now()
     session.save(update_fields=['closed_at'])
+    settle_free_tickets(session, request.user)
     return Response({'sessionId': session.pk})
 
 
@@ -491,8 +493,6 @@ def ticket_status(request, ticket_id):
     elif target in (TicketStatus.PENDING, TicketStatus.PREPARING):
         ticket.ready_at = None
     ticket.save(update_fields=['status', 'ready_at', 'updated_at'])
-    if target == TicketStatus.DELIVERED:
-        deduct_served(ticket, 'staff', request.user)
     event = audit(ticket, request.user, 'order.transition', fromStatus=old_status, toStatus=target,
                   readyAt=old_ready.isoformat() if old_ready else None, version=ticket.updated_at.isoformat())
     return Response({'id': ticket.pk, 'status': ticket.status, 'readyAt': ticket.ready_at, 'changed': True,
@@ -618,6 +618,7 @@ def record_ticket_cash(request, ticket_id):
         raise ServiceConflict('Enter the full outstanding ticket total to record cash.')
     if remaining > 0:
         ticket.paid_amount += received
+        ticket.paid_by = request.user
         released = ticket.awaiting_payment
         ticket.sent_at = ticket.sent_at or timezone.now()
         ticket.save(update_fields=['paid_amount', 'sent_at', 'updated_at'])

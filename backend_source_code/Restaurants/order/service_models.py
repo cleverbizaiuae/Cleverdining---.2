@@ -44,6 +44,8 @@ class ServiceTicket(models.Model):
     vat = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     total = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     paid_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    # First time the whole ticket was paid. Kept if the payment is later refunded.
+    paid_at = models.DateTimeField(null=True, blank=True, editable=False)
     service_charge_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     vat_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     prices_include_vat = models.BooleanField(default=False)

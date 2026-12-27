@@ -183,6 +183,8 @@ class OperationsPackage(models.Model):
     name = models.CharField(max_length=60)
     description = models.CharField(max_length=250)
     prices = models.JSONField()
+    # Feature matrix. The Inventory and Recipes entitlement reads this and nothing else.
+    includes_inventory = models.BooleanField(default=False)
     updated_at = models.DateTimeField(auto_now=True)
 
 
@@ -211,6 +213,8 @@ class AdministrationEvent(models.Model):
     restaurant = models.ForeignKey(Restaurant, null=True, on_delete=models.SET_NULL)
     group = models.ForeignKey(LocationGroup, null=True, on_delete=models.SET_NULL)
     action = models.CharField(max_length=180)
+    before = models.JSONField(default=dict, blank=True)
+    after = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
 

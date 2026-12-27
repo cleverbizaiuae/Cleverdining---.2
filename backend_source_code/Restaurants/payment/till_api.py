@@ -299,6 +299,7 @@ class CashierTillView(APIView):
         payment = None
         if is_ts:
             ticket.paid_amount += amount
+            ticket.paid_by = self.request.user
             release = ticket.awaiting_payment and ticket.paid_amount == ticket.total
             if release:
                 ticket.sent_at = timezone.now()

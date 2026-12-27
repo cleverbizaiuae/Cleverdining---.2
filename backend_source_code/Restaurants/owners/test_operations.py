@@ -27,14 +27,14 @@ class OperationsTests(TestCase):
         self.assertEqual(self.admin.get(self.base).json()['packages'][0]['name'], 'Essential')
         self.assertEqual(term_end(date(2024, 2, 29), 12), date(2025, 2, 28))
         url = self.base + f'licences/{self.location.pk}/'
-        data = dict(start='2024-02-29', term=12, due='2025-02-28', amount='100', frequency='annual',
-                    inventory=True, recipes=True)
+        data = dict(start='2024-02-29', end='2099-02-28', term=12, due='2025-02-28', amount='100', frequency='annual')
         inv = f'/api/staff/inventory/materials/?restaurantId={self.location.pk}'
         for package, status in [('Starter', 403), ('Growth', 200), ('Starter', 403), ('Growth', 200)]:
             result = self.admin.put(url, dict(data, package=package), format='json')
             self.assertEqual(result.status_code, 200, result.data)
             self.assertEqual(self.client.get(inv).status_code, status)
         self.assertEqual(OperationsLicence.objects.count(), 1)
+        OperationsLicence.objects.update(end=date(2025, 2, 28))
         for day, status in [(date(2025, 1, 1), 'active'), (date(2025, 2, 28), 'expiring_soon'), (date(2025, 3, 1), 'expired')]:
             with patch.object(Restaurant, 'service_date', return_value=day):
                 row = self.client.get('/owners/group/').json()['locations'][0]

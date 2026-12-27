@@ -4,7 +4,7 @@ from math import ceil
 from collections import defaultdict
 
 from django.db import transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Count, F, Q, Sum
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
@@ -15,19 +15,33 @@ from rest_framework.views import APIView
 from accounts.models import ChefStaff
 from item.models import Item
 from .models import Restaurant
+from .inventory_access import (
+    ALERT_TYPES, DEFAULTS, NOT_IN_PLAN, Tracking, day_start, entitled, module_active, sync_tracking, zone_for,
+)
 from .inventory_models import (
-    InventoryBatch, InventoryCategory, InventoryDeduction, InventoryMaterial, InventoryMovement,
-    InventoryOrderDeduction, InventoryPurchase, InventoryPurchaseLine, InventoryRecipe, InventoryRecipeLine, InventorySupplier,
+    InventoryBatch, InventoryCategory, InventoryCount, InventoryDeduction, InventoryMaterial, InventoryMovement,
+    InventoryOrderDeduction, InventoryPurchase, InventoryPurchaseLine, InventoryRecipe, InventoryRecipeLine,
+    InventoryRecipeOption, InventorySupplier, InventoryUntrackedItem,
 )
 from .inventory_stock import (
-    DEFAULTS, USAGE_REASONS, WASTE_REASONS, CENT, ZERO, InventoryConflict, code, config_for, consume,
-    converted, correct_deduction, daily_usage, entitled, material_state, minimums_for, receive, set_alert_state, settings_for,
+    CENT, DISH_MOVEMENTS, USAGE_TYPES, ZERO, InventoryConflict, Type, code, consume, converted, correct_deduction, daily_usage,
+    lock_stock, minimums_for, prepare_batch, receive, record_dish, refresh_cost,
+)
+from .inventory_tracking import (
+    accuracy_data, accuracy_status, after_change, count_due, latest_counts, missing_recipes, readiness, reconcile_if_due,
+    record_count, reserved_stock, resolve_unpaid, set_alert_state, start_tracking, stock_summary, tracking_data,
+    unpaid_data, unpaid_orders,
 )
 
 
 MANAGERS = {'owner', 'manager'}
-OPERATORS = MANAGERS | {'chef'}
-REPORT_TYPES = {'stock', 'low-stock', 'valuation', 'history', 'purchases', 'supplier-purchases', 'usage', 'waste', 'expenses', 'expiry'}
+OPERATORS = MANAGERS | {'chef', 'bartender'}
+REPORT_TYPES = {'stock', 'low-stock', 'valuation', 'history', 'purchases', 'supplier-purchases', 'usage', 'waste', 'expenses', 'expiry',
+                'dishes', 'variance', 'counts'}
+# What a manager can still read or do while the module is off or tracking has not started
+# is decided in InventoryView.initial.
+MANAGER_ONLY = {'settings', 'suppliers', 'categories', 'material-archive', 'prices', 'recipes', 'dispositions', 'recipe-deductions',
+                'image-generation', 'setup', 'start-tracking', 'unpaid-orders', 'untracked-items'}
 
 
 def quantity(**kwargs):
@@ -53,6 +67,9 @@ class MaterialInput(serializers.Serializer):
     image = text(3000000, required=False, allow_blank=True)
     minimumQuantity = quantity(required=False)
     shelfLifeDays = serializers.IntegerField(min_value=0, max_value=3650, required=False, allow_null=True)
+    station = serializers.ChoiceField(choices=InventoryMaterial.Station.choices, required=False)
+    yieldPercent = serializers.DecimalField(max_digits=5, decimal_places=2, min_value=Decimal('0.01'), max_value=100, required=False)
+    countFrequency = serializers.ChoiceField(choices=InventoryMaterial.CountFrequency.choices, required=False)
     preferredSupplierId = serializers.UUIDField(required=False, allow_null=True)
 
     def validate_image(self, value):
@@ -62,7 +79,8 @@ class MaterialInput(serializers.Serializer):
 
 
 class OpeningInput(MaterialInput):
-    initialQuantity = quantity(required=False)
+    # Zero is a real opening count. Leave it out when the material has not been counted yet.
+    initialQuantity = quantity(required=False, allow_null=True)
     initialUnitCost = cost(required=False, allow_null=True)
     initialExpiryDate = serializers.DateField(required=False, allow_null=True)
 
@@ -88,7 +106,7 @@ class DeliveryInput(StockInput):
 
 class UsageInput(StockInput):
     materialId = serializers.UUIDField()
-    reason = serializers.ChoiceField(choices=USAGE_REASONS)
+    reason = serializers.ChoiceField(choices=list(USAGE_TYPES))
 
 
 class CountInput(StockInput):
@@ -140,15 +158,15 @@ class PricesInput(serializers.Serializer):
 
 
 class SettingsInput(serializers.Serializer):
-    enabled = serializers.BooleanField(required=False)
-    recipesEnabled = serializers.BooleanField(required=False)
     expirySoonDays = serializers.IntegerField(min_value=1, max_value=30, required=False)
     expiryWatchDays = serializers.IntegerField(min_value=8, max_value=90, required=False)
     lowStockMode = serializers.ChoiceField(choices=['minimum', 'average_usage'], required=False)
     digestTime = serializers.RegexField(r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$', required=False)
-    alertTypes = serializers.ListField(child=serializers.ChoiceField(choices=[
-        'out_of_stock', 'low_stock', 'expiring', 'expired', 'price_rise', 'usage_spike', 'waste_summary',
-    ]), max_length=7, required=False)
+    alertTypes = serializers.ListField(child=serializers.ChoiceField(choices=ALERT_TYPES), max_length=len(ALERT_TYPES), required=False)
+    costMethod = serializers.ChoiceField(choices=['average', 'last'], required=False)
+    varianceThreshold = serializers.IntegerField(min_value=1, max_value=100, required=False)
+    ownCategoryOnly = serializers.BooleanField(required=False)
+    hideOutOfStock = serializers.BooleanField(required=False)
     alertEmails = serializers.ListField(child=serializers.EmailField(max_length=254), max_length=20, required=False)
 
 
@@ -167,6 +185,44 @@ class DispositionInput(serializers.Serializer):
     disposition = serializers.ChoiceField(choices=['returned', 'recorded_as_waste'])
     source = serializers.ChoiceField(choices=['staff', 'qr'], required=False)
     note = serializers.CharField(min_length=3, max_length=2000)
+
+
+class DishInput(serializers.Serializer):
+    requestId = serializers.UUIDField()
+    itemId = serializers.IntegerField(min_value=1)
+    quantity = serializers.IntegerField(min_value=1, max_value=100)
+    kind = serializers.ChoiceField(choices=list(DISH_MOVEMENTS))
+    selectedOptions = serializers.DictField(child=text(40), required=False, default=dict)
+    reason = text(100, required=False, default='', allow_blank=True)
+    note = text(2000, required=False, default='', allow_blank=True)
+
+    def validate(self, data):
+        if data['kind'] == 'dropped' and not data['reason']:
+            raise ValidationError({'reason': 'Enter what went wrong with the dish.'})
+        return data
+
+
+class PrepInput(serializers.Serializer):
+    recipeId = serializers.UUIDField()
+    quantity = quantity()
+    note = text(2000, required=False, default='', allow_blank=True)
+
+    def validate_quantity(self, value):
+        if value <= ZERO:
+            raise ValidationError('Enter a positive quantity.')
+        return value
+
+
+class UnpaidInput(serializers.Serializer):
+    source = serializers.ChoiceField(choices=['staff', 'qr'])
+    orderId = text(36)
+    choice = serializers.ChoiceField(choices=['served', 'never_cooked'])
+    note = text(2000, required=False, default='', allow_blank=True)
+
+
+class UntrackedInput(serializers.Serializer):
+    itemIds = serializers.ListField(child=serializers.IntegerField(min_value=1), allow_empty=False, max_length=1000)
+    tracked = serializers.BooleanField()
 
 
 class ReportInput(serializers.Serializer):
@@ -212,13 +268,22 @@ def category_data(category):
     return {'id': category.pk, 'name': category.name}
 
 
-def material_data(material, minimum=None):
+def material_state(available, minimum):
+    if available <= 0:
+        return 'out_of_stock'
+    return 'low_stock' if minimum > 0 and available <= minimum else 'normal'
+
+
+def material_data(material, minimum=None, reserved=ZERO):
     minimum = material.minimum_quantity if minimum is None else minimum
-    return {'id': material.pk, 'name': material.name, 'unit': material.unit, 'image': material.image,
+    return {'station': material.station, 'yieldPercent': number(material.yield_percent), 'countFrequency': material.count_frequency,
+            'lastCountedAt': material.last_counted_at, 'reservedQuantity': number(reserved),
+            'lastPurchaseDate': material.last_purchase_date,
+            'id': material.pk, 'name': material.name, 'unit': material.unit, 'image': material.image,
             'categoryId': material.category_id, 'category': material.category.name,
             'stockQuantity': number(material.stock_quantity), 'minimumQuantity': number(material.minimum_quantity),
             'effectiveMinimum': number(minimum), 'shelfLifeDays': material.shelf_life_days,
-            'preferredSupplierId': material.preferred_supplier_id, 'status': material_state(material.stock_quantity, minimum)}
+            'preferredSupplierId': material.preferred_supplier_id, 'status': 'negative_stock' if material.stock_quantity < 0 else material_state(material.stock_quantity - reserved, minimum)}
 
 
 def batch_data(batch, config, manager, now):
@@ -250,10 +315,16 @@ def movement_data(entry, manager):
             'order': linked.order_id if linked else '', 'orderItem': linked.order_item_id if linked else None,
             'menuItem': linked.menu_item_id if linked else None,
             'table': linked.details.get('tableName', '') if linked else '',
-            'dispositionQuantity': number(entry.disposition_quantity)}
+            'payment': entry.payment_ref, 'dispositionQuantity': number(entry.disposition_quantity)}
     if manager:
         data.update(unitCost=number(entry.unit_cost), totalCost=number(entry.total_cost))
     return data
+
+
+def count_data(count):
+    return {'countedAt': count.created_at, 'material': count.material.name, 'unit': count.material.unit, 'kind': count.kind,
+            'expected': number(count.expected), 'counted': number(count.counted), 'variance': number(count.variance),
+            'variancePercent': number(count.variance_percent), 'high': count.high, 'actor': actor_name(count.actor), 'note': count.note}
 
 
 def purchase_data(purchase, manager, detail=False):
@@ -294,8 +365,8 @@ def can_correct(entry):
     orders = ServiceTicket.objects if entry.order_source == 'staff' else Order.objects
     scoped = orders.filter(pk=entry.order_id, restaurant=entry.restaurant)
     if entry.order_source == 'qr':
-        return scoped.filter(Q(status='cancelled') | Q(payments__status='refunded')).exists()
-    return scoped.filter(status='cancelled').exists()
+        return scoped.filter(Q(status='cancelled') | Q(payments__status='refunded') & ~Q(payment_status='paid')).exists()
+    return scoped.filter(Q(status='cancelled') | Q(paid_amount__lt=F('total'))).exists()
 
 
 class InventoryView(APIView):
@@ -305,8 +376,7 @@ class InventoryView(APIView):
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
         role = request.user.role
-        allowed = OPERATORS | {'bartender'} if self.resource == 'alerts' else OPERATORS
-        if role not in allowed or not request.user.is_active:
+        if role not in OPERATORS or not request.user.is_active:
             raise PermissionDenied('This role cannot access inventory.')
         restaurants = Restaurant.objects.filter(status='active')
         if role == 'owner':
@@ -329,43 +399,50 @@ class InventoryView(APIView):
         if not self.restaurant:
             raise PermissionDenied('No active restaurant is available for this role.')
         self.manager = role in MANAGERS
-        self.policy = settings_for(self.restaurant)
+        self.policy = sync_tracking(self.restaurant)
         self.config = {**DEFAULTS, **self.policy.config}
+        self.tracking = self.policy.tracking_status == Tracking.ACTIVE
+        # Bar and kitchen teams work with their own materials unless the manager opened everything up.
+        self.station = None
+        if not self.manager and self.config['ownCategoryOnly'] and self.restaurant.has_bar:
+            self.station = InventoryMaterial.Station.BAR if role == 'bartender' else InventoryMaterial.Station.KITCHEN
         feature_request = self.resource == 'feature' or (self.resource == 'recipe-library' and kwargs.get('section') == 'feature')
-        if not feature_request:
-            if not entitled(self.restaurant):
-                raise PermissionDenied('Inventory requires the Growth operations package.')
-            if not self.policy.enabled and self.resource not in {'settings', 'recipe-library'}:
-                raise PermissionDenied('Inventory is disabled for this restaurant.')
-        if self.resource in {'settings', 'suppliers', 'categories', 'material-archive', 'prices', 'recipes',
-                             'dispositions', 'recipe-deductions', 'image-generation'} or (self.resource == 'materials' and request.method != 'GET'):
+        if not feature_request and not module_active(self.restaurant):
+            raise PermissionDenied(NOT_IN_PLAN)
+        if self.resource in MANAGER_ONLY or (self.resource in {'materials', 'recipe-library'} and request.method != 'GET'):
             self.require_manager()
-        if self.resource in {'recipes', 'recipe-library'} and not self.policy.recipes_enabled and not feature_request:
-            raise PermissionDenied('Recipes are disabled for this restaurant.')
 
     def require_manager(self):
         if not self.manager:
             raise PermissionDenied('Only a manager can perform this action.')
 
     def get_material(self, key, lock=False):
-        queryset = material_rows(self.restaurant)
+        queryset = self.materials()
         return find(queryset.select_for_update(of=('self',)) if lock else queryset, key)
+
+    def materials(self, archived=False):
+        rows = material_rows(self.restaurant, archived)
+        return rows.filter(station=self.station) if self.station else rows
+
+    def in_station(self, queryset, prefix='material__'):
+        return queryset.filter(**{f'{prefix}station': self.station}) if self.station else queryset
 
     def get_supplier(self, key):
         return find(supplier_rows(self.restaurant), key) if key else None
 
     def purchases(self):
-        return InventoryPurchase.objects.filter(restaurant=self.restaurant).select_related(
-            'supplier', 'created_by', 'received_by',
-        ).prefetch_related('lines__material')
+        rows = InventoryPurchase.objects.filter(restaurant=self.restaurant)
+        if self.station:
+            rows = rows.filter(pk__in=InventoryPurchaseLine.objects.filter(material__station=self.station).values('purchase_id'))
+        return rows.select_related('supplier', 'created_by', 'received_by').prefetch_related('lines__material')
 
     def batches(self):
         queryset = InventoryBatch.objects.filter(material__restaurant=self.restaurant, material__archived_at__isnull=True,
                                                 quantity_remaining__gt=0).select_related('material').order_by('expiry_date', 'purchase_date', 'pk')
-        return queryset
+        return self.in_station(queryset)
 
     def movements(self):
-        return InventoryMovement.objects.filter(material__restaurant=self.restaurant).select_related(
+        return self.in_station(InventoryMovement.objects.filter(material__restaurant=self.restaurant)).select_related(
             'material__category', 'batch__purchase_line', 'actor', 'deduction',
         )
 
@@ -379,53 +456,79 @@ class InventoryView(APIView):
                 seen.add(row['materialId'])
         return rows
 
-    def alerts(self, materials, minimums, batches):
-        from category.models import Category
-        station_role = self.request.user.role
-        if not self.manager:
-            recipe_lines = InventoryRecipeLine.objects.filter(material__restaurant=self.restaurant).select_related('item__category', 'recipe__item__category')
-            stations = {}
-            for line in recipe_lines:
-                item = line.item or line.recipe.item
-                if not item:
-                    continue
-                station = (item.category.menu_section == Category.MenuSection.BAR if self.request.query_params.get('portal') == 'qr'
-                           else item.station_id == Item.Station.BAR)
-                stations.setdefault(line.material_id, set()).add('bar' if station and self.restaurant.has_bar else 'kitchen')
-            station = 'bar' if station_role == 'bartender' else 'kitchen'
-            visible = {row.pk for row in materials if station in stations.get(row.pk, {'kitchen'})}
-        else:
-            visible = {row.pk for row in materials}
-        alerts = []
+    def alerts(self, materials, minimums, batches, reserved, unpaid):
+        """Current problems, newest state only. Nothing is raised before tracking starts."""
+        if not self.tracking:
+            return []
+        wanted, alerts = set(self.config['alertTypes']) | {'negative_stock'}, []
+
+        def add(kind, key, title, message, suggestion, material=None, active=True, **extra):
+            since = set_alert_state(self.restaurant, key, kind if active else 'normal')
+            if active and kind in wanted:
+                alerts.append({'id': f'{kind}:{key}', 'type': kind, 'title': title, 'message': message, 'suggestion': suggestion,
+                               'materialId': material.pk if material else None, 'since': since, **extra})
+
+        counts = latest_counts(materials)
         for material in materials:
-            state = material_state(material.stock_quantity, minimums[material.pk])
-            since = set_alert_state(self.restaurant, f'material:{material.pk}', state)
-            if state != 'normal' and material.pk in visible:
-                title = 'Out of stock' if state == 'out_of_stock' else 'Low stock'
-                alerts.append({'id': f'{state}:{material.pk}', 'type': state, 'title': title, 'message': material.name,
-                               'materialId': material.pk, 'unit': material.unit, 'currentQuantity': number(material.stock_quantity),
-                               'minimumQuantity': number(minimums[material.pk]), 'since': since, 'suggestion': 'Review stock and reorder.'})
+            held = reserved.get(material.pk, ZERO)
+            amounts = {'unit': material.unit, 'currentQuantity': number(material.stock_quantity),
+                       'minimumQuantity': number(minimums[material.pk]), 'reservedQuantity': number(held)}
+            state = material_state(material.stock_quantity - held, minimums[material.pk])
+            negative = material.stock_quantity < 0
+            add('negative_stock', f'negative:{material.pk}', 'Negative stock', material.name,
+                'Check for a missing delivery, a wrong recipe amount or a skipped count.', material, negative, **amounts)
+            add(state if state != 'normal' else 'low_stock', f'material:{material.pk}',
+                'Out of stock' if state == 'out_of_stock' else 'Low stock', material.name,
+                'Open orders need this stock. Review it and reorder.' if held else 'Review stock and reorder.',
+                material, state != 'normal' and not negative, **amounts)
+            count = counts.get(material.pk)
+            add('high_variance', f'variance:{material.pk}', 'High variance', material.name,
+                'Counted stock differs from expected stock. Look for unrecorded waste or a wrong recipe amount.',
+                material, bool(count and count.high), unit=material.unit,
+                variance=number(count.variance) if count else None, variancePercent=number(count.variance_percent) if count else None)
+            add('count_due', f'count:{material.pk}', 'Count due', material.name,
+                'Count this material today.' if material.count_frequency == 'daily' else 'This material is due its weekly count.',
+                material, count_due(material, self.restaurant), unit=material.unit)
+        by_id = {material.pk: material for material in materials}
         for row in batches:
             state = row['status']
-            since = set_alert_state(self.restaurant, f"batch:{row['id']}", state, initial_known=state != 'Fresh')
-            if state in ('Expired', 'Use soon', 'Watch') and row['materialId'] in visible:
-                alerts.append({'id': f"batch:{row['id']}", 'type': 'expired' if state == 'Expired' else 'expiring',
-                               'title': state, 'message': row['material'], 'materialId': row['materialId'],
-                               'batchNumber': row['batchNumber'], 'since': since,
-                               'suggestion': 'Review this batch before use.' if state == 'Expired' else 'Use this batch first.'})
-        priority = {'out_of_stock': 0, 'low_stock': 1, 'expired': 2, 'expiring': 3}
-        return sorted(alerts, key=lambda alert: priority[alert['type']])
+            kind = 'expired' if state == 'Expired' else 'expiring'
+            add(kind, f"batch:{row['id']}", state, row['material'],
+                'Review this batch before use.' if state == 'Expired' else 'Use this batch first.', by_id[row['materialId']],
+                state in ('Expired', 'Use soon', 'Watch'), batchNumber=row['batchNumber'])
+        if self.manager:
+            for dish in missing_recipes(self.restaurant, self.policy):
+                add('needs_recipe', f"recipe:{dish['menuItemId']}", 'Needs recipe', dish['item'],
+                    'It was sold but stock was not reduced. Add its recipe or mark it as not tracked.', menuItemId=dish['menuItemId'])
+            waiting = [row for row in unpaid if not row[2]]
+            add('unpaid_orders', 'unpaid', 'Unpaid orders', f'{len(waiting)} unpaid orders need a decision',
+                'Choose whether each order was served or never cooked.', active=bool(waiting))
+        priority = ['negative_stock', 'out_of_stock', 'low_stock', 'expired', 'unpaid_orders', 'needs_recipe', 'high_variance',
+                    'expiring', 'count_due']
+        return sorted(alerts, key=lambda alert: priority.index(alert['type']))
 
     def get(self, request, record_id=None):
         if self.resource == 'feature':
-            return Response({'restaurantId': self.restaurant.pk, 'entitled': entitled(self.restaurant),
-                             'enabled': self.policy.enabled, 'recipesEnabled': self.policy.recipes_enabled,
-                             'currency': self.restaurant.currency},
+            active = module_active(self.restaurant)
+            return Response({'restaurantId': self.restaurant.pk, 'entitled': entitled(self.restaurant), 'enabled': active,
+                             'currency': self.restaurant.currency,
+                             'tracking': tracking_data(self.restaurant, self.policy) if active else None},
                             headers={'Cache-Control': 'no-store'})
         if self.resource == 'image-generation':
             return Response({'enabled': False})
         if self.resource == 'settings':
             return Response(self.settings_data())
+        if self.resource == 'setup':
+            return Response({**tracking_data(self.restaurant, self.policy, with_readiness=True),
+                             'readiness': readiness(self.restaurant, self.policy)})
+        if self.resource == 'untracked-items':
+            return Response(self.item_links())
+        if self.resource == 'unpaid-orders':
+            return Response([unpaid_data(row) for row in unpaid_orders(self.restaurant, self.policy)])
+        if self.resource == 'dish-use':
+            return Response([row for row in self.item_links() if row['linked']])
+        if self.resource == 'prep':
+            return Response(self.prep_recipes())
         if self.resource == 'suppliers':
             return Response([supplier_data(item) for item in supplier_rows(self.restaurant)])
         if self.resource == 'purchases':
@@ -440,7 +543,7 @@ class InventoryView(APIView):
         if self.resource == 'recipe-deductions':
             return self.get_deductions()
         if self.resource == 'dispositions':
-            entries = InventoryDeduction.objects.filter(restaurant=self.restaurant, status='deducted')[:300]
+            entries = self.refundable()[:300]
             return Response([deduction_data(entry, correctable=True) for entry in entries if entry.disposition or can_correct(entry)])
         if self.resource == 'reports':
             return self.get_report()
@@ -452,10 +555,14 @@ class InventoryView(APIView):
             batches = InventoryBatch.objects.filter(material=material).select_related('material')
             history = self.movements().filter(material=material)[:100]
             minimum = minimums_for(self.restaurant, self.config, [material])[material.pk]
-            return Response({**material_data(material, minimum), 'batches': self.expiry_rows(batches, now),
+            held = reserved_stock(self.restaurant, self.policy).get(material.pk, ZERO)
+            return Response({**self.full_material(material, minimum, held), 'counts': [count_data(row) for row in material.counts.select_related(
+                                 'material', 'actor')[:20]], 'batches': self.expiry_rows(batches, now),
                              'movements': [movement_data(entry, self.manager) for entry in history]})
         archived = request.query_params.get('archived') == 'true' and self.manager and self.resource == 'materials'
-        materials = material_rows(self.restaurant, archived=archived).order_by('category__name', 'name')
+        if self.resource == 'overview' and self.manager and self.tracking:
+            reconcile_if_due(self.restaurant)
+        materials = self.materials(archived).order_by('category__name', 'name')
         if self.resource == 'materials':
             search = request.query_params.get('search', '').strip()
             category = request.query_params.get('categoryId')
@@ -465,17 +572,20 @@ class InventoryView(APIView):
                 materials = materials.filter(category_id=serializers.UUIDField().run_validation(category))
         materials = list(materials)
         minimums = minimums_for(self.restaurant, self.config, materials)
-        rows = [material_data(item, minimums[item.pk]) for item in materials]
+        unpaid = unpaid_orders(self.restaurant, self.policy)
+        reserved = reserved_stock(self.restaurant, self.policy, unpaid)
+        counts = latest_counts(materials)
+        rows = [self.full_material(item, minimums[item.pk], reserved.get(item.pk, ZERO), counts.get(item.pk)) for item in materials]
         if self.resource == 'materials':
             return Response(rows)
         batches = list(self.batches())
         batch_rows = self.expiry_rows(batches, now)
-        alerts = self.alerts(materials, minimums, batch_rows)
+        alerts = self.alerts(materials, minimums, batch_rows, reserved, unpaid)
         if self.resource == 'alerts':
             return Response(alerts, headers={'Cache-Control': 'no-store'})
         if self.resource != 'overview':
             raise NotFound()
-        summary = {'materials': len(rows), 'lowStock': sum(row['status'] == 'low_stock' for row in rows),
+        summary = {'materials': len(rows), 'negativeStock': sum(row['status'] == 'negative_stock' for row in rows), 'lowStock': sum(row['status'] == 'low_stock' for row in rows),
                    'outOfStock': sum(row['status'] == 'out_of_stock' for row in rows),
                    'expiring': sum(row['status'] == 'Use soon' for row in batch_rows), 'expired': sum(row['status'] == 'Expired' for row in batch_rows)}
         if self.manager:
@@ -483,22 +593,47 @@ class InventoryView(APIView):
                            valueAtRisk=number(sum((Decimal(row['valueAtRisk']) for row in batch_rows), ZERO)))
         payload = {'restaurant': self.restaurant.resturent_name, 'categories': [category_data(item) for item in
                    InventoryCategory.objects.filter(restaurant=self.restaurant)], 'materials': rows, 'batches': batch_rows,
-                   'summary': summary, 'alerts': alerts,
+                   'summary': summary, 'alerts': alerts, 'tracking': tracking_data(self.restaurant, self.policy, with_readiness=self.manager),
+                   'accuracy': accuracy_data(self.restaurant, materials) if self.tracking else None,
                    'recentPurchases': [purchase_data(item, self.manager) for item in self.purchases()[:5]]}
         if self.manager:
             payload['currency'] = self.restaurant.currency
-            payload['needsRecipe'] = [deduction_data(item) for item in InventoryDeduction.objects.filter(
-                restaurant=self.restaurant, status='needs_recipe',
-            )[:50]]
+            payload['needsRecipe'] = missing_recipes(self.restaurant, self.policy) if self.tracking else []
+            payload['unpaidOrders'] = [unpaid_data(row) for row in unpaid if not row[2]]
+            payload['today'] = stock_summary(self.restaurant, day_start(self.restaurant, self.restaurant.service_date())) if self.tracking else None
         return Response(payload, headers={'Cache-Control': 'no-store'})
+
+    def full_material(self, material, minimum, reserved, count=None):
+        data = material_data(material, minimum, reserved)
+        count = count or latest_counts([material]).get(material.pk)
+        data['accuracy'] = accuracy_status(material, count, self.restaurant) if self.tracking else None
+        if self.manager:
+            data['unitCost'] = number(material.unit_cost)
+        return data
+
+    def refundable(self):
+        return InventoryDeduction.objects.filter(
+            restaurant=self.restaurant, status='deducted', order_source__in=['staff', 'qr'],
+        ).exclude(movement_type=Type.WRITE_OFF)
+
+    def item_links(self):
+        from .inventory_stock import active_recipe_items
+        ready = active_recipe_items(self.restaurant)
+        untracked = set(InventoryUntrackedItem.objects.filter(item__restaurant=self.restaurant).values_list('item_id', flat=True))
+        return [{'id': item.pk, 'name': item.item_name, 'category': item.category.Category_name, 'linked': item.pk in ready,
+                 'tracked': item.pk not in untracked, 'requiresMeasure': item.is_alcoholic and item.station_id == Item.Station.BAR}
+                for item in Item.objects.filter(restaurant=self.restaurant).select_related('category').order_by('item_name')]
+
+    def prep_recipes(self):
+        rows = InventoryRecipe.objects.filter(restaurant=self.restaurant, active=True, output_material__isnull=False).select_related('output_material')
+        return [{'id': row.pk, 'name': row.name, 'outputQuantity': number(row.output_quantity), 'unit': row.output_material.unit,
+                 'material': row.output_material.name} for row in self.in_station(rows, 'output_material__')]
 
     def settings_data(self):
         country = self.restaurant.country.strip().upper() or self.restaurant.region
         tax_label = {'UAE': 'TRN', 'UNITED ARAB EMIRATES': 'TRN', 'UK': 'VAT number', 'GB': 'VAT number',
                      'IE': 'VAT number', 'IRELAND': 'VAT number', 'GH': 'TIN', 'GHANA': 'TIN'}.get(country, 'Tax registration number')
-        return {**self.config, 'enabled': self.policy.enabled, 'inventoryEnabled': self.policy.enabled,
-                'recipesEnabled': self.policy.recipes_enabled, 'autoRecipeDeduction': True,
-                'currency': self.restaurant.currency, 'taxLabel': tax_label, 'emailStatus': 'not_connected',
+        return {**self.config, 'enabled': self.policy.enabled, 'currency': self.restaurant.currency, 'taxLabel': tax_label, 'emailStatus': 'not_connected',
                 'categories': [category_data(item) for item in InventoryCategory.objects.filter(restaurant=self.restaurant)]}
 
     def get_recipes(self):
@@ -535,13 +670,33 @@ class InventoryView(APIView):
             return self.save_material()
         if resource == 'material-archive':
             material = self.get_material(record_id, lock=True)
-            if InventoryRecipeLine.objects.filter(material=material).exists():
+            if (InventoryRecipeLine.objects.filter(material=material).exists() or InventoryRecipeOption.objects.filter(material=material).exists()
+                    or InventoryRecipe.objects.filter(output_material=material).exists()):
                 raise InventoryConflict('Remove the material from its recipes before archiving it.')
             material.archived_at = timezone.now()
             material.save(update_fields=['archived_at'])
             return Response(status=204)
         if resource in {'add-stock', 'usage', 'count'}:
             return self.change_stock(record_id)
+        if resource == 'start-tracking':
+            confirm = serializers.BooleanField().run_validation(request.data.get('confirmIncomplete', False))
+            self.policy = start_tracking(self.restaurant, request.user, confirm)
+            return Response(tracking_data(self.restaurant, self.policy))
+        if resource == 'untracked-items':
+            return self.save_untracked()
+        if resource == 'unpaid-orders':
+            data = validate(UnpaidInput, request.data)
+            resolve_unpaid(self.restaurant, data['source'], data['orderId'], data['choice'], request.user, data['note'])
+            return Response({'saved': True})
+        if resource == 'dish-use':
+            return self.record_dish_use()
+        if resource == 'prep':
+            data = validate(PrepInput, request.data)
+            recipe = find(self.in_station(InventoryRecipe.objects.filter(
+                restaurant=self.restaurant, active=True, output_material__isnull=False), 'output_material__'), data['recipeId'])
+            changed = prepare_batch(recipe, data['quantity'], request.user, data['note'])
+            after_change(self.restaurant, changed)
+            return Response({'saved': True}, status=201)
         if resource == 'purchases':
             return self.create_purchase()
         if resource == 'receive':
@@ -549,10 +704,9 @@ class InventoryView(APIView):
             self.receive_purchase(purchase)
             return Response(purchase_data(purchase, self.manager, detail=True))
         if resource == 'dispositions':
+            lock_stock(self.restaurant)
             data = validate(DispositionInput, request.data)
-            records = InventoryDeduction.objects.select_for_update().filter(
-                restaurant=self.restaurant, status='deducted', order_item_id=record_id,
-            )
+            records = self.refundable().select_for_update().filter(order_item_id=record_id)
             if data.get('source'):
                 records = records.filter(order_source=data['source'])
             found = list(records[:2])
@@ -563,9 +717,31 @@ class InventoryView(APIView):
             entry = found[0]
             if not can_correct(entry):
                 raise InventoryConflict('Stock can be corrected after the served order is cancelled or refunded.')
-            correct_deduction(entry, data['disposition'], data['note'], request.user)
+            after_change(self.restaurant, correct_deduction(entry, data['disposition'], data['note'], request.user))
             return Response(deduction_data(entry))
         raise NotFound()
+
+    def record_dish_use(self):
+        data = validate(DishInput, self.request.data)
+        if not self.tracking:
+            raise InventoryConflict('Start stock tracking before recording dishes.')
+        if data['kind'] == 'comp':
+            self.require_manager()
+        item = find(Item.objects.filter(restaurant=self.restaurant), data['itemId'])
+        entry = record_dish(self.restaurant, item, data['quantity'], data['kind'], self.request.user, request_id=data['requestId'],
+                            chosen=data['selectedOptions'], reason=data['reason'], note=data['note'])
+        after_change(self.restaurant, list(InventoryMaterial.objects.filter(movements__deduction=entry).distinct()))
+        return Response(deduction_data(entry), status=201)
+
+    def save_untracked(self):
+        data = validate(UntrackedInput, self.request.data)
+        items = Item.objects.filter(restaurant=self.restaurant, pk__in=data['itemIds'])
+        if data['tracked']:
+            InventoryUntrackedItem.objects.filter(item__in=items).delete()
+        else:
+            InventoryUntrackedItem.objects.bulk_create(
+                [InventoryUntrackedItem(item=item, actor=self.request.user) for item in items], ignore_conflicts=True)
+        return Response({'saved': True})
 
     @transaction.atomic
     def patch(self, request, record_id=None):
@@ -583,21 +759,18 @@ class InventoryView(APIView):
             Restaurant.objects.select_for_update().get(pk=self.restaurant.pk)
             from .inventory_models import InventorySettings
             policy, _ = InventorySettings.objects.get_or_create(restaurant=self.restaurant)
-            incoming = request.data
-            if 'settings' in incoming:
-                embedded = incoming['settings']
-                if not isinstance(embedded, dict):
-                    raise ValidationError('Enter valid inventory settings.')
-                incoming = {**embedded, **({'enabled': incoming['inventoryEnabled']} if 'inventoryEnabled' in incoming else {})}
+            incoming = request.data.get('settings', request.data)
             data = validate(SettingsInput, incoming)
-            policy.enabled = data.pop('enabled', policy.enabled)
-            policy.recipes_enabled = data.pop('recipesEnabled', policy.recipes_enabled)
             config = {**DEFAULTS, **policy.config, **data}
             if config['expiryWatchDays'] <= config['expirySoonDays']:
                 raise ValidationError('The watch window must be longer than the use soon window.')
             policy.config = config
-            policy.save()
+            policy.save(update_fields=['config', 'updated_at'])
             self.policy, self.config = policy, config
+            if 'costMethod' in data:
+                for material in material_rows(self.restaurant).select_for_update(of=('self',)).order_by('pk'):
+                    refresh_cost(material, data['costMethod'])
+                    material.save(update_fields=['unit_cost'])
             return Response(self.settings_data())
         if self.resource == 'recipes':
             return self.save_recipe()
@@ -626,51 +799,62 @@ class InventoryView(APIView):
 
     def save_material(self, key=None):
         data = validate(MaterialInput if key else OpeningInput, self.request.data, partial=bool(key))
+        lock_stock(self.restaurant)
         material = self.get_material(key, lock=True) if key else InventoryMaterial(restaurant=self.restaurant)
         if key and data.get('unit', material.unit) != material.unit and (
-            material.stock_quantity or InventoryRecipeLine.objects.filter(material=material).exists()
+            material.stock_quantity or InventoryRecipeLine.objects.filter(material=material).exists() or
+            InventoryRecipeOption.objects.filter(material=material).exists() or material.movements.exists()
         ):
-            raise InventoryConflict('Clear stock and remove recipe links before changing the unit.')
+            raise InventoryConflict('The unit cannot change once a material has stock history or a recipe. Archive it and add a new one.')
         if 'categoryId' in data:
             material.category = find(InventoryCategory.objects.filter(restaurant=self.restaurant), data['categoryId'])
         if 'preferredSupplierId' in data:
             material.preferred_supplier = self.get_supplier(data['preferredSupplierId'])
-        fields = {'name': 'name', 'unit': 'unit', 'image': 'image', 'minimumQuantity': 'minimum_quantity', 'shelfLifeDays': 'shelf_life_days'}
+        fields = {'name': 'name', 'unit': 'unit', 'image': 'image', 'minimumQuantity': 'minimum_quantity', 'shelfLifeDays': 'shelf_life_days',
+                  'station': 'station', 'yieldPercent': 'yield_percent', 'countFrequency': 'count_frequency'}
         for field, target in fields.items():
             if field in data:
                 setattr(material, target, data[field])
         material.save()
-        if data.get('initialQuantity'):
-            receive(material, data['initialQuantity'], self.request.user, timezone.now(), supplier=material.preferred_supplier,
-                    unit_cost=data.get('initialUnitCost'), expiry_date=data.get('initialExpiryDate'))
-        else:
-            from .inventory_stock import sync_material
-            sync_material(material)
-        return Response(material_data(material), status=200 if key else 201)
+        opening = data.get('initialQuantity')
+        if not key and data.get('initialUnitCost') is not None:
+            material.unit_cost = data['initialUnitCost']
+            material.save(update_fields=['unit_cost'])
+        if opening is not None and not key:
+            actor, now = self.request.user, timezone.now()
+            if opening:
+                receive(material, opening, actor, now, kind=Type.OPENING, reason='Opening count', supplier=material.preferred_supplier,
+                        unit_cost=data.get('initialUnitCost'), expiry_date=data.get('initialExpiryDate'))
+            # The batch above keeps the cost and expiry. This records that the material was counted.
+            count = InventoryCount.objects.create(
+                material=material, kind=InventoryCount.Kind.OPENING, expected=opening, counted=opening, variance=ZERO,
+                variance_percent=ZERO, actor=actor)
+            material.last_counted_at = count.created_at
+            material.save(update_fields=['last_counted_at'])
+        return Response(self.full_material(material, material.minimum_quantity, ZERO), status=200 if key else 201)
 
     def change_stock(self, key):
         data = validate({'add-stock': DeliveryInput, 'usage': UsageInput, 'count': CountInput}[self.resource], self.request.data)
+        lock_stock(self.restaurant)
         material = self.get_material(key or data['materialId'], lock=True)
         actor = self.request.user
         if not self.manager and any(field in data for field in ('unitCost', 'recordedAt', 'purchaseDate')):
             raise PermissionDenied('Only a manager can set costs or backdate a stock movement.')
         stamp = data.get('recordedAt', timezone.now())
         reason, note = data['reason'], data['note']
-        before = material.stock_quantity
         if self.resource == 'add-stock':
             receive(material, data['quantity'], actor, stamp, reason=reason, note=note, unit_cost=data.get('unitCost'),
                     purchase_date=data.get('purchaseDate'), expiry_date=data.get('expiryDate'), supplier=self.get_supplier(data.get('supplierId')))
-        elif self.resource == 'count':
-            difference = data['countedQuantity'] - before
-            if difference > ZERO:
-                receive(material, difference, actor, stamp, kind='count_correction', reason=reason, note=note)
-            if difference < ZERO:
-                consume(material, -difference, 'count_correction', reason, actor, stamp, note)
-            return Response({'before': number(before), 'after': number(material.stock_quantity), 'difference': number(difference)})
-        else:
-            exceeded = consume(material, data['quantity'], 'waste' if reason in WASTE_REASONS else 'usage', reason, actor, stamp, note)
-            return Response({'material': material_data(material), 'alert': 'Usage exceeded recorded stock' if exceeded else None})
-        return Response(material_data(material), status=201)
+            after_change(self.restaurant, [material])
+            return Response(self.full_material(material, material.minimum_quantity, ZERO), status=201)
+        if self.resource == 'count':
+            material, count = record_count(self.restaurant, material.pk, data['countedQuantity'], actor, stamp, reason, note)
+            return Response({**count_data(count), 'before': number(count.expected), 'after': number(material.stock_quantity),
+                             'difference': number(count.variance),
+                             'alert': 'High variance. Check waste, deliveries and recipe amounts.' if count.high else None})
+        exceeded = consume(material, data['quantity'], USAGE_TYPES[reason], reason, actor, stamp, note)
+        after_change(self.restaurant, [material])
+        return Response({'material': material_data(material), 'alert': 'Usage exceeded recorded stock' if exceeded else None})
 
     @staticmethod
     def purchase_total(purchase, lines):
@@ -685,7 +869,7 @@ class InventoryView(APIView):
                                  data['taxAmount'] or data['discountAmount'] or any('unitPrice' in item for item in lines)):
             raise PermissionDenied('Chefs can receive purchases without supplier or cost fields.')
         material_ids = {line['materialId'] for line in lines}
-        material_by_id = material_rows(self.restaurant).filter(pk__in=material_ids).in_bulk()
+        material_by_id = self.materials().filter(pk__in=material_ids).in_bulk()
         if len(material_ids) != len(material_by_id):
             raise ValidationError('Select active materials from this restaurant.')
         purchase = InventoryPurchase.objects.create(
@@ -708,19 +892,20 @@ class InventoryView(APIView):
         lines = list(purchase.lines.all())
         if not lines:
             raise ValidationError('Add a material line before receiving this purchase.')
+        lock_stock(self.restaurant)
         ids = {line.material_id for line in lines}
         records = material_rows(self.restaurant).filter(pk__in=ids).select_for_update(of=('self',)).order_by('pk')
         materials = {material.pk: material for material in records}
         if len(materials) != len(ids):
             raise InventoryConflict('A material in this draft has been archived.')
         stamp = timezone.now()
-        purchase_date = timezone.localtime(purchase.purchase_date).date()
+        purchase_date = timezone.localtime(purchase.purchase_date, zone_for(self.restaurant)).date()
         for line in lines:
-            receive(materials[line.material_id], line.quantity, self.request.user, stamp, kind='delivery',
-                    reason='Delivery received', note=purchase.note, unit_cost=line.unit_price, purchase_line=line,
+            receive(materials[line.material_id], line.quantity, self.request.user, stamp, note=purchase.note, unit_cost=line.unit_price, purchase_line=line,
                     supplier=purchase.supplier, purchase_date=purchase_date, expiry_date=line.expiry_date)
         purchase.status, purchase.received_by, purchase.received_at = 'received', self.request.user, stamp
         purchase.save(update_fields=['status', 'received_by', 'received_at'])
+        after_change(self.restaurant, list(materials.values()))
 
     def save_prices(self, key):
         purchase = find(self.purchases().select_for_update(of=('self',)), key)
@@ -730,8 +915,10 @@ class InventoryView(APIView):
         lines = {row.pk: row for row in purchase.lines.all()}
         if any(item['id'] not in lines for item in data['lines']):
             raise ValidationError('Select lines from this purchase.')
+        lock_stock(self.restaurant)
         material_ids = {line.material_id for line in lines.values()}
-        list(InventoryMaterial.objects.select_for_update().filter(pk__in=material_ids).order_by('pk'))
+        materials = list(InventoryMaterial.objects.select_for_update(of=('self',)).select_related('restaurant').filter(
+            pk__in=material_ids).order_by('pk'))
         for item in data['lines']:
             line = lines[item['id']]
             line.unit_price = price = item['unitPrice']
@@ -739,8 +926,11 @@ class InventoryView(APIView):
             InventoryBatch.objects.filter(purchase_line=line).update(unit_cost=price)
             for row in InventoryMovement.objects.filter(batch__purchase_line=line):
                 row.unit_cost = price
-                row.total_cost = (abs(row.quantity_change) * price).quantize(CENT) if price is not None else None
+                row.total_cost = (abs(row.quantity_change or row.disposition_quantity or ZERO) * price).quantize(CENT) if price is not None else None
                 row.save(update_fields=['unit_cost', 'total_cost'])
+        for material in materials:
+            refresh_cost(material)
+            material.save(update_fields=['unit_cost'])
         purchase.tax = data.get('taxAmount', purchase.tax)
         purchase.discount = data.get('discountAmount', purchase.discount)
         self.purchase_total(purchase, lines.values())
@@ -810,15 +1000,32 @@ class InventoryView(APIView):
         start, end = query.get('fromDate'), query.get('toDate')
         if start and end and start > end:
             raise ValidationError('The start date must be before the end date.')
+        # Report days follow the restaurant's own time zone.
+        since = day_start(self.restaurant, start) if start else None
+        until = day_start(self.restaurant, end + timedelta(days=1)) if end else None
+
+        def between(queryset, field):
+            if since:
+                queryset = queryset.filter(**{f'{field}__gte': since})
+            return queryset.filter(**{f'{field}__lt': until}) if until else queryset
+
+        if kind == 'dishes':
+            return Response(self.dish_report(between(InventoryDeduction.objects.filter(
+                restaurant=self.restaurant, order_source__in=['staff', 'qr']), 'created_at')))
+        if kind in {'counts', 'variance'}:
+            counts = between(InventoryCount.objects.filter(material__restaurant=self.restaurant), 'created_at')
+            if selected:
+                counts = counts.filter(material_id=selected)
+            if category:
+                counts = counts.filter(material__category_id=category)
+            if kind == 'counts':
+                return Response([count_data(row) for row in counts.select_related('material', 'actor')[:5000]])
+            return Response(self.variance_report(counts, between(self.movements(), 'recorded_at')))
         if kind in {'purchases', 'supplier-purchases'}:
             rows = self.purchases()
             if supplier:
                 rows = rows.filter(supplier_id=supplier)
-            if start:
-                rows = rows.filter(purchase_date__date__gte=start)
-            if end:
-                rows = rows.filter(purchase_date__date__lte=end)
-            return Response([purchase_data(purchase, True) for purchase in rows[:5000]])
+            return Response([purchase_data(purchase, True) for purchase in between(rows, 'purchase_date')[:5000]])
         if kind in {'stock', 'valuation', 'low-stock', 'expiry'}:
             batches = self.batches()
             materials = material_rows(self.restaurant)
@@ -854,9 +1061,9 @@ class InventoryView(APIView):
                              material_state(material.stock_quantity, minimums[material.pk]) != 'normal'])
         entries = self.movements()
         if kind == 'usage':
-            entries = entries.filter(movement_type='usage')
+            entries = entries.filter(movement_type=Type.USE, quantity_change__lt=0)
         elif kind in {'waste', 'expenses'}:
-            entries = entries.filter(movement_type__in=['waste', 'recipe_waste'])
+            entries = entries.filter(movement_type__in=[Type.WASTE, Type.COMP, Type.WRITE_OFF, Type.REFIRE])
         if selected:
             entries = entries.filter(material_id=selected)
         if category:
@@ -866,8 +1073,37 @@ class InventoryView(APIView):
         if query.get('staff'):
             staff = query['staff']
             entries = entries.filter(Q(actor__username__icontains=staff) | Q(actor__first_name__icontains=staff) | Q(actor__last_name__icontains=staff))
-        if start:
-            entries = entries.filter(recorded_at__date__gte=start)
-        if end:
-            entries = entries.filter(recorded_at__date__lte=end)
-        return Response([movement_data(entry, self.manager) for entry in entries[:5000]])
+        return Response([movement_data(entry, self.manager) for entry in between(entries, 'recorded_at')[:5000]])
+
+    def dish_report(self, sold):
+        """Cost of sales and margin per dish. Dishes without a recipe have no cost."""
+        costs = dict(InventoryMovement.objects.filter(deduction__in=sold, quantity_change__lt=0).values_list(
+            'deduction_id').annotate(Sum('total_cost')))
+        dishes = {}
+        for entry in sold:
+            row = dishes.setdefault(entry.item_name, {'sold': 0, 'revenue': ZERO, 'cost': ZERO, 'noRecipe': 0})
+            row['sold'] += entry.quantity
+            row['revenue'] += entry.revenue
+            row['cost'] += costs.get(entry.pk) or ZERO
+            row['noRecipe'] += entry.quantity if entry.status == 'needs_recipe' else 0
+        return [{'dish': name, 'sold': row['sold'], 'revenue': number(row['revenue']),
+                 'costOfSales': number(row['cost']) if not row['noRecipe'] else None,
+                 'marginPercent': number(((row['revenue'] - row['cost']) * 100 / row['revenue']).quantize(Decimal('0.1')))
+                 if row['revenue'] and not row['noRecipe'] else None, 'soldWithoutRecipe': row['noRecipe']}
+                for name, row in sorted(dishes.items(), key=lambda pair: -pair[1]['sold'])]
+
+    def variance_report(self, counts, moves):
+        """Expected use against counted stock, worst first, so a repeated leak stands out."""
+        used = defaultdict(lambda: defaultdict(Decimal))
+        for row in moves.order_by().values('material_id', 'movement_type').annotate(total=Sum('quantity_change')):
+            used[row['material_id']][row['movement_type']] += row['total']
+        found = {}
+        for count in counts.filter(kind='regular').select_related('material').order_by('created_at', 'pk'):
+            row = found.setdefault(count.material_id, {'material': count.material, 'counts': 0, 'high': 0, 'total': ZERO})
+            row.update(counts=row['counts'] + 1, high=row['high'] + count.high, total=row['total'] + count.variance, last=count)
+        return [{'material': row['material'].name, 'unit': row['material'].unit, 'counts': row['counts'], 'highVariances': row['high'],
+                 'totalVariance': number(row['total']), 'lastVariancePercent': number(row['last'].variance_percent),
+                 'varianceCost': number((row['total'] * row['material'].unit_cost).quantize(CENT)) if row['material'].unit_cost is not None else None,
+                 'sold': number(-used[key][Type.SALE]), 'waste': number(-used[key][Type.WASTE]),
+                 'otherUse': number(-sum((used[key][kind] for kind in (Type.USE, Type.COMP, Type.REFIRE, Type.WRITE_OFF)), ZERO))}
+                for key, row in sorted(found.items(), key=lambda pair: (-pair[1]['high'], pair[1]['total']))]
