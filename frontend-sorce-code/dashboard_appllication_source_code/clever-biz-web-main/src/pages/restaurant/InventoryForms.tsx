@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Box, Plus } from "lucide-react";
+import { Boxes, Plus } from "lucide-react";
 import { errorText } from "./tableService";
 import {
   dateText, getInventory, inventoryKey, moneyText, quantityText, readPhoto, reasons, units,
@@ -17,8 +17,8 @@ const stamp = (data: FormData) => (text(data, "recordedAt") ? { recordedAt: new 
 const Recorded = () => <Field label="Recorded date and time"><input type="datetime-local" name="recordedAt" className={inputClass} /></Field>;
 
 export function MaterialPhoto({ material, size }: { material: Material; size: string }) {
-  return material.image ? <img src={material.image} alt="" loading="lazy" className={`${size} shrink-0 rounded-lg object-cover`} />
-    : <span className={`grid ${size} shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-500`}><Box size={20} /></span>;
+  return material.image ? <img src={material.image} alt="" loading="lazy" className={`${size} shrink-0 rounded-[6px] object-cover`} />
+    : <span className={`grid ${size} shrink-0 place-items-center rounded-[6px] text-slate-500`}><Boxes size={20} /></span>;
 }
 
 export function UsageDialog({ materials, categories, material, waste, onClose }: Close & {
@@ -49,8 +49,8 @@ export function UsageDialog({ materials, categories, material, waste, onClose }:
   return <Modal title="Record stock use or waste" size="large" busy={busy} problem={problem} onClose={onClose}>
     <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Stock use steps">
       {["Category", "Material", "Quantity", "Reason"].map((label, index) => <li key={label} aria-current={step === index ? "step" : undefined}
-        className={`flex min-h-12 items-center gap-2 rounded-lg border px-3 text-sm ${step === index ? "border-blue-600 bg-blue-50 font-semibold text-blue-900" : "border-slate-200 bg-white text-slate-500"}`}>
-        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-slate-100 text-xs">{index + 1}</span>{label}</li>)}
+        className={`flex min-h-12 items-center gap-2 rounded-[6px] border px-3 text-sm ${step === index ? "border-blue-600 bg-blue-50 font-semibold text-blue-900" : "border-slate-200 bg-white text-slate-500"}`}>
+        <span className="grid h-6 w-6 shrink-0 place-items-center text-xs font-medium text-slate-700">{index + 1}</span>{label}</li>)}
     </ol>
     <Panel title="1. Choose a category">
       <CategoryTabs label="Stock use categories" value={category} options={[{ id: "", name: "All" }, ...categories]}
@@ -59,10 +59,10 @@ export function UsageDialog({ materials, categories, material, waste, onClose }:
     <Panel title="2. Choose a material">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
         {visible.map((entry) => <button key={entry.id} type="button" aria-pressed={materialId === entry.id} onClick={() => setMaterial(entry.id)}
-          className={`flex min-h-28 min-w-0 items-center gap-3 rounded-xl border p-3 text-left ${materialId === entry.id ? "border-blue-600 bg-blue-50 ring-1 ring-blue-100" : "border-slate-200 bg-white hover:bg-slate-50"}`}>
-          <MaterialPhoto material={entry} size="h-14 w-14" />
-          <span className="min-w-0 flex-1"><span className="block text-sm font-semibold leading-5 text-slate-900 [overflow-wrap:anywhere]">{entry.name}</span>
-            <span className="mt-1 block text-xs tabular-nums text-slate-600">{quantityText(entry.stockQuantity)} {entry.unit} in stock</span></span>
+          className={`flex min-h-14 min-w-0 items-center gap-1.5 rounded-[6px] border px-2 py-1.5 text-left sm:gap-2 sm:px-3 ${materialId === entry.id ? "border-blue-600 bg-blue-50 ring-1 ring-blue-100" : "border-slate-200 bg-white hover:bg-slate-50"}`}>
+          <MaterialPhoto material={entry} size="h-10 w-10" />
+          <span className="min-w-0 flex-1"><span className="block text-sm/5 font-medium text-slate-900 [overflow-wrap:anywhere]">{entry.name}</span>
+            <span className="block text-xs tabular-nums text-slate-600">{quantityText(entry.stockQuantity)} {entry.unit} in stock</span></span>
         </button>)}
         {!visible.length && <p className="col-span-full py-3 text-sm text-slate-500">No materials in this category.</p>}
       </div>
@@ -70,33 +70,33 @@ export function UsageDialog({ materials, categories, material, waste, onClose }:
     {chosen && <Panel title="3. Enter quantity and reason"><form onSubmit={submit} className="space-y-6">
       <div className="grid gap-6 lg:grid-cols-2">
         <div className="min-w-0">
-          <p className="mb-2 text-sm font-medium text-slate-700">Amount used</p>
-          <div className="flex min-h-16 overflow-hidden rounded-lg border border-slate-300 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100">
+          <p className="mb-2 text-sm text-slate-700">Amount used</p>
+          <div className="flex min-h-16 overflow-hidden rounded-[6px] border border-slate-300 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100">
             <input autoFocus required type="number" inputMode="decimal" min="0.001" step="0.001" value={amount} onChange={(event) => setAmount(event.target.value)}
-              aria-label={`Amount used in ${chosen.unit}`} className="min-w-0 flex-1 border-0 bg-white px-4 text-2xl font-semibold tabular-nums text-slate-900 outline-none" />
-            <span className="flex min-w-16 items-center justify-center border-l border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-slate-600">{chosen.unit}</span>
+              aria-label={`Amount used in ${chosen.unit}`} className="min-w-0 flex-1 border-0 bg-white px-4 text-2xl! font-semibold! tabular-nums text-slate-900 outline-none" />
+            <span className="flex min-w-16 items-center justify-center px-3 text-sm font-semibold text-slate-600">{chosen.unit}</span>
           </div>
           <p className="mt-2 text-sm text-slate-500">Recorded stock: {quantityText(chosen.stockQuantity)} {chosen.unit}</p>
-          <div className="mt-4 flex max-w-sm justify-end"><button type="button" className="min-h-10 rounded-lg px-3 text-sm font-medium text-slate-600 hover:bg-slate-100" onClick={() => setAmount("")}>Clear amount</button></div>
+          <div className="mt-4 flex max-w-sm justify-end"><button type="button" className="min-h-9 rounded-[6px] px-3 text-slate-600 hover:bg-slate-100" onClick={() => setAmount("")}>Clear amount</button></div>
           <div className="grid max-w-sm grid-cols-3 gap-2" role="group" aria-label="Quantity keypad">
             {["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "⌫"].map((key) => <button key={key} type="button" aria-label={key === "⌫" ? "Delete last digit" : undefined}
-              className="min-h-14 rounded-lg border border-slate-300 bg-white text-lg font-semibold text-slate-800 active:bg-slate-100"
+              className="h-9 rounded-[6px] border border-slate-300 bg-white text-slate-800 active:bg-slate-100"
               onClick={() => setAmount((current) => key === "⌫" ? current.slice(0, -1) : key !== "." ? current + key : current.includes(".") ? current : (current || "0") + key)}>{key}</button>)}
           </div>
         </div>
         <div className="min-w-0">
-          <p className="mb-2 text-sm font-medium text-slate-700">4. Choose a reason</p>
+          <p className="mb-2 text-sm text-slate-700">4. Choose a reason</p>
           <div className="grid grid-cols-2 gap-2">{reasons.map((entry) => <button key={entry} type="button" aria-pressed={reason === entry} onClick={() => setReason(entry)}
-            className={`min-h-12 rounded-lg border px-3 text-left text-sm ${reason === entry ? "border-blue-600 bg-blue-50 font-medium text-blue-900" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}>{entry}</button>)}</div>
+            className={`min-h-9 rounded-[6px] border px-3 text-left ${reason === entry ? "border-blue-600 bg-blue-50 font-medium text-blue-900" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}>{entry}</button>)}</div>
         </div>
       </div>
       <div className="grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2">
         <Field label="Optional note" wide><textarea name="note" maxLength={2000} className={areaClass} /></Field>
         {manager && <Recorded />}
       </div>
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
-        <label className="flex min-h-12 items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={another} onChange={(event) => setAnother(event.target.checked)} />Save and add another</label>
-        <button className={`${buttonClass} ml-auto min-h-14 min-w-40`} disabled={busy || !Number(amount) || !reason}>Save</button>
+      <div className="inventory-dialog-footer flex flex-wrap items-center justify-between gap-3">
+        <label className="flex min-h-9 items-center gap-2 text-slate-700"><input type="checkbox" checked={another} onChange={(event) => setAnother(event.target.checked)} />Save and add another</label>
+        <button className={`${buttonClass} ml-auto`} disabled={busy || !Number(amount) || !reason}>Save</button>
       </div>
     </form></Panel>}
   </Modal>;
@@ -116,7 +116,7 @@ export function AddStockDialog({ material, onClose }: Close & { material: Materi
   }
   return <Modal title={`Add stock · ${material.name}`} busy={busy} problem={problem} onClose={onClose}>
     <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
-      <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700 sm:col-span-2">Current stock: <strong>{quantityText(material.stockQuantity)} {material.unit}</strong></p>
+      <p className="rounded-[6px] bg-slate-50 p-3 text-sm text-slate-700 sm:col-span-2">Current stock: <strong>{quantityText(material.stockQuantity)} {material.unit}</strong></p>
       <Field label={`Amount added (${material.unit})`}><input required type="number" min="0.001" step="0.001" value={amount} onChange={(event) => setAmount(event.target.value)} className={inputClass} /></Field>
       {manager && <Field label="Unit cost"><input name="unitCost" type="number" min="0" step="0.0001" className={inputClass} /></Field>}
       {manager && <Field label="Purchase date"><input name="purchaseDate" type="date" className={inputClass} /></Field>}
@@ -140,7 +140,7 @@ export function CountDialog({ material, tracking, onClose }: Close & { material:
   }
   return <Modal title={`Count stock · ${material.name}`} busy={busy} problem={problem} onClose={onClose}>
     <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
-      <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700 sm:col-span-2">Recorded: <strong>{quantityText(material.stockQuantity)} {material.unit}</strong></p>
+      <p className="rounded-[6px] bg-slate-50 p-3 text-sm text-slate-700 sm:col-span-2">Recorded: <strong>{quantityText(material.stockQuantity)} {material.unit}</strong></p>
       <Field label={`Counted amount (${material.unit})`} wide><input required autoFocus type="number" min="0" step="0.001" value={amount} onChange={(event) => setAmount(event.target.value)} className={inputClass} /></Field>
       {amount !== "" && <p className="text-sm text-slate-600 sm:col-span-2">Difference: <strong>{quantityText(Number(amount) - Number(material.stockQuantity))} {material.unit}</strong></p>}
       <Field label="Reason" wide><input name="reason" required minLength={2} maxLength={100} defaultValue={tracking ? "Stock count" : "Opening count"} className={inputClass} /></Field>
@@ -224,7 +224,7 @@ export function MaterialDialog({ material, categories, onClose }: Close & { mate
         readPhoto(file).then(setImage, (failure) => setPhotoProblem(errorText(failure)));
       }} /></Field>
       {photoProblem && <div className="sm:col-span-2"><Notice>{photoProblem}</Notice></div>}
-      {image && <div className="sm:col-span-2"><img src={image} alt="Material preview" className="h-20 w-20 rounded-lg border border-slate-200 object-cover" />
+      {image && <div className="sm:col-span-2"><img src={image} alt="Material preview" className="h-20 w-20 rounded-[6px] border border-slate-200 object-cover" />
         <button type="button" className={`mt-2 text-sm ${linkClass}`} onClick={() => setImage("")}>Remove photo</button></div>}
       <DialogFooter busy={busy} onCancel={onClose}><button className={buttonClass} disabled={busy || !categories.length || !suppliers.isFetched}>{material ? "Save changes" : "Add material"}</button></DialogFooter>
     </form>
@@ -254,7 +254,7 @@ export function PurchaseDialog({ materials, onClose }: Close & { materials: Mate
     <form onSubmit={submit} className="space-y-4">
       {manager && <Field label="Supplier"><select name="supplierId" className={inputClass}><option value="">Choose later</option>
         {suppliers.data?.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></Field>}
-      <div className="space-y-3">{lines.map((line, index) => <div key={index} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
+      <div className="space-y-3">{lines.map((line, index) => <div key={index} className="grid gap-3 rounded-[6px] border border-slate-200 p-3 sm:grid-cols-2">
         <Field label="Material"><select required value={line.materialId} onChange={(event) => update(index, "materialId", event.target.value)} className={inputClass}>
           <option value="">Choose material</option>{materials.map((entry) => <option key={entry.id} value={entry.id}>{entry.name} ({entry.unit})</option>)}</select></Field>
         <Field label="Quantity"><input required type="number" min="0.001" step="0.001" value={line.quantity} onChange={(event) => update(index, "quantity", event.target.value)} className={inputClass} /></Field>
@@ -268,10 +268,10 @@ export function PurchaseDialog({ materials, onClose }: Close & { materials: Mate
           <Field label="Purchase tax"><input type="number" min="0" step="0.01" value={tax} onChange={(event) => setTax(event.target.value)} className={inputClass} /></Field>
           <Field label="Discount"><input type="number" min="0" step="0.01" value={discount} onChange={(event) => setDiscount(event.target.value)} className={inputClass} /></Field>
         </div>
-        <p className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-700">Estimated total: <strong>{moneyText(Math.max(0, total), currency)}</strong></p>
+        <p className="rounded-[6px] bg-slate-50 px-4 py-3 text-sm text-slate-700">Estimated total: <strong>{moneyText(Math.max(0, total), currency)}</strong></p>
       </>}
       <Field label="Note"><textarea name="note" maxLength={2000} className={areaClass} /></Field>
-      {!manager && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">Prices are hidden. A manager can add them later.</p>}
+      {!manager && <p className="rounded-[6px] bg-slate-50 p-3 text-sm text-slate-600">Prices are hidden. A manager can add them later.</p>}
       <DialogFooter busy={busy} onCancel={onClose}>
         {manager && <button value="draft" className={secondaryClass} disabled={busy}>Save as draft</button>}
         <button className={buttonClass} disabled={busy}>Add purchase</button>

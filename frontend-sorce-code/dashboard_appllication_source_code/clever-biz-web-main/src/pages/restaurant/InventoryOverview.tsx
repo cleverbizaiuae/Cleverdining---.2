@@ -19,14 +19,14 @@ function AlertRow({ alert, onOpen }: { alert: Alert; onOpen: (materialId: string
     <span className="inventory-alert-dot" data-critical={bad} aria-hidden="true" />
     <div className="min-w-0 flex-1">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="font-medium text-slate-900">{materialId ? <button type="button" className="text-left hover:text-[#0055FE]" onClick={() => onOpen(materialId)}>{alert.message}</button> : alert.message}</p>
-        <span className={`rounded-md px-2 py-0.5 text-xs font-medium ${bad ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-800"}`}>{alert.title}</span>
+        <p className="text-base font-medium text-slate-900">{materialId ? <button type="button" className="text-left text-[length:inherit]! hover:text-[#0055FE]" onClick={() => onOpen(materialId)}>{alert.message}</button> : alert.message}</p>
+        <span className="px-2 text-xs/[18px] font-medium text-slate-700">{alert.title}</span>
       </div>
-      <p className="mt-0.5 text-sm text-slate-600">{alert.suggestion}</p>
-      {alert.currentQuantity != null && <p className="mt-1 text-xs text-slate-600">Current: {quantityText(alert.currentQuantity)} {alert.unit} · Minimum: {quantityText(alert.minimumQuantity)} {alert.unit}
+      {alert.currentQuantity != null && <p className="text-xs/[18px] font-medium text-slate-600">Current: {quantityText(alert.currentQuantity)} {alert.unit} · Minimum: {quantityText(alert.minimumQuantity)} {alert.unit}
         {Number(alert.reservedQuantity) > 0 && ` · In open orders: ${quantityText(alert.reservedQuantity)} ${alert.unit}`}</p>}
-      {alert.variance != null && <p className="mt-1 text-xs text-slate-600">Last count: {quantityText(alert.variance)} {alert.unit}{alert.variancePercent != null && ` (${quantityText(alert.variancePercent)}%)`}</p>}
-      <p className="mt-1 text-xs text-slate-500">Since: {alert.since ? dateText(alert.since, true) : "unknown"}{alert.batchNumber && ` · Batch ${alert.batchNumber}`}</p>
+      {alert.variance != null && <p className="text-xs/[18px] font-medium text-slate-600">Last count: {quantityText(alert.variance)} {alert.unit}{alert.variancePercent != null && ` (${quantityText(alert.variancePercent)}%)`}</p>}
+      <p className="text-xs/[18px] font-medium text-slate-500">Since: {alert.since ? dateText(alert.since, true) : "unknown"}{alert.batchNumber && ` · Batch ${alert.batchNumber}`}</p>
+      <p className="text-xs/[18px] font-medium text-slate-500">{alert.suggestion}</p>
     </div>
   </article>;
 }
@@ -141,7 +141,7 @@ export function AccuracyPanel({ accuracy }: { accuracy: AccuracySummary }) {
       </div>
       <dl className="grid grid-cols-3 gap-3 text-sm">
         {([["Good", accuracy.good], ["Needs count", accuracy.needsCount], ["Unreliable", accuracy.unreliable]] as const).map(([label, value]) =>
-          <div key={label} className="rounded-lg bg-slate-50 p-3"><dt className="text-xs text-slate-500">{label}</dt><dd className="text-lg font-semibold tabular-nums">{value}</dd></div>)}
+          <div key={label} className="rounded-[6px] bg-slate-50 p-3"><dt className="text-xs text-slate-500">{label}</dt><dd className="text-lg font-semibold tabular-nums">{value}</dd></div>)}
       </dl>
       {accuracy.warnings.map((warning) => <p key={warning} className="text-sm text-amber-800">{warning}</p>)}
       <p className="text-xs text-slate-500">These are expected amounts. Portion size, spoilage and unrecorded waste change the real shelf. Last full count: {accuracy.lastFullCount ? dateText(accuracy.lastFullCount) : "not yet"}.</p>
@@ -183,16 +183,16 @@ function RecentPurchases({ first }: { first: Purchase[] }) {
     <button type="button" className={smallClass} disabled={!page} onClick={() => setPage(page - 1)}>Previous</button>
     <button type="button" className={smallClass} disabled={(query.data?.length ?? 0) <= pageSize} onClick={() => setPage(page + 1)}>Next</button></div>}>
     {!rows.length ? <Muted>{query.isPending ? "Loading purchases…" : "No purchases recorded yet."}</Muted> :
-      <table className="w-full table-fixed text-left text-xs"><colgroup><col className="w-[28%]" /><col className="w-[20%]" /><col className="w-[32%]" /><col className="w-[20%]" /></colgroup>
-        <thead className="text-slate-500"><tr>{["Purchase", "Date", "Supplier", "Status"].map((title) => <th key={title} className="pb-3 pr-2">{title}</th>)}</tr></thead>
-        <tbody className="divide-y divide-slate-100">{rows.map((row) => <tr key={row.id}><td className="truncate py-3 pr-2 font-medium">{row.purchaseNumber}</td>
-          <td className="truncate py-3 pr-2">{new Date(row.purchaseDate).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</td>
-          <td className="truncate py-3 pr-2" title={row.supplier || "Not set"}>{row.supplier || "Not set"}</td><td className="truncate py-3">{row.status === "draft" ? "Draft" : "Received"}</td></tr>)}</tbody></table>}
+      <table className="inventory-table table-fixed" data-compact><colgroup><col className="w-[28%]" /><col className="w-[20%]" /><col className="w-[32%]" /><col className="w-[20%]" /></colgroup>
+        <thead><tr>{["Purchase", "Date", "Supplier", "Status"].map((title) => <th key={title}>{title}</th>)}</tr></thead>
+        <tbody>{rows.map((row) => <tr key={row.id}><td className="truncate">{row.purchaseNumber}</td>
+          <td className="truncate">{new Date(row.purchaseDate).toLocaleDateString(undefined, { month: "short", day: "numeric" })}</td>
+          <td className="truncate" title={row.supplier || "Not set"}>{row.supplier || "Not set"}</td><td className="truncate">{row.status === "draft" ? "Draft" : "Received"}</td></tr>)}</tbody></table>}
   </Panel>;
 }
 
 function ActionButton({ icon, label, onClick }: { icon: ReactNode; label: string; onClick: () => void }) {
-  return <button type="button" onClick={onClick} className="flex min-h-14 items-center gap-3 rounded-lg border border-slate-200 bg-white px-4 text-left font-medium text-slate-800 hover:border-blue-300 hover:bg-blue-50">{icon}<span>{label}</span></button>;
+  return <button type="button" onClick={onClick}>{icon}<span>{label}</span></button>;
 }
 
 export type OverviewAction = "usage" | "purchase" | "material" | "history" | "count" | "dish" | "prep" | "items";
@@ -217,9 +217,9 @@ export function OverviewTab({ data, onAction, onMaterial, recipesUrl }: {
       {manager && today && <MetricCard label="Cost of sales today" value={moneyText(today.costOfSales as string, currency)} icon={ChefHat} />}
     </section>
     {manager && Boolean(data.unpaidOrders?.length) && <UnpaidPanel orders={data.unpaidOrders ?? []} />}
-    <section className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(320px,.8fr)]">
-      <div className="min-w-0 space-y-5">
-        <Panel title="Stock alerts" action={<div className="flex flex-wrap items-center gap-2">
+    <section className="grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(320px,.8fr)]">
+      <div className="flex min-w-0 flex-col gap-5">
+        <Panel title="Stock alerts" className="flex-1" action={<div className="flex flex-wrap items-center gap-2">
           <span className="text-xs text-slate-500">{alerts.length ? `${start + 1}–${Math.min(start + pageSize, alerts.length)} of ${alerts.length}` : "0 alerts"}</span>
           <button type="button" className={smallClass} disabled={!start} onClick={() => setOffset(start - pageSize)}>Previous</button>
           <button type="button" className={smallClass} disabled={start + pageSize >= alerts.length} onClick={() => setOffset(start + pageSize)}>Next</button>

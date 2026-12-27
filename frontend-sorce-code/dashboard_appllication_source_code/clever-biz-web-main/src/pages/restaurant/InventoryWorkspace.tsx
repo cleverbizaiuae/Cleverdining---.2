@@ -118,7 +118,7 @@ export default function InventoryWorkspace({ portal }: { portal: Portal }) {
 
   if (feature.data && !available) return <NotIncluded back={home} />;
   return <InventoryContext.Provider value={tools}>
-    <Workspace framed={manager} className="space-y-5">
+    <Workspace framed={manager} className={`space-y-5 ${manager ? "px-4 pb-8 pt-4 sm:px-6 lg:px-8" : ""}`}>
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>{!manager && <Link to={home} className="mb-2 inline-flex items-center gap-1.5 text-sm font-medium text-[#0055FE] hover:underline"><ArrowLeft size={16} />Orders</Link>}
           <Heading className="text-2xl! font-semibold tracking-tight text-slate-950">{tab === "Overview" ? "Inventory" : tab}</Heading><p className="mt-1 text-sm text-slate-500">{data?.restaurant ?? "Restaurant inventory"}</p></div>
@@ -134,7 +134,7 @@ export default function InventoryWorkspace({ portal }: { portal: Portal }) {
       {!data && !feature.isError && (overview.isError ? <Panel title="Inventory could not be loaded"><p className="text-sm text-slate-600">{errorText(overview.error)}</p>
         <button type="button" className={`${secondaryClass} mt-3`} onClick={() => void overview.refetch()}>Try again</button></Panel> :
         <div className="space-y-5" role="status" aria-label="Loading inventory"><div className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4">{Array.from({ length: manager ? 7 : 5 }, (_, index) =>
-          <div key={index} className="h-[92px] animate-pulse rounded-lg border border-slate-200 bg-white" />)}</div><div className="h-[340px] animate-pulse rounded-xl border border-slate-200 bg-white" /></div>)}
+          <div key={index} className="h-[132px] animate-pulse rounded-[6px] border border-slate-200 bg-white" />)}</div><div className="h-[340px] animate-pulse rounded-[6px] border border-slate-200 bg-white" /></div>)}
       {data && <>
         {manager && data.tracking.status !== "active" && (tab === "Overview" || tab === "Materials") && <SetupPanel tracking={data.tracking} recipesUrl={recipesUrl}
           onAddMaterial={() => open({ type: "material" })} onCount={() => open({ type: "setup-count" })} onItems={() => open({ type: "items" })} />}

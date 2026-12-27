@@ -22,9 +22,9 @@ function MaterialTile({ material, highlight, onAction }: { material: Material; h
   useEffect(() => { if (highlight) tile.current?.scrollIntoView({ block: "center", behavior: "smooth" }); }, [highlight]);
   const [label, tone] = states[material.status];
   const run = (action: MaterialAction) => { if (menu.current) menu.current.open = false; onAction(action, material); };
-  return <article ref={tile} className="inventory-tile min-w-0 rounded-xl border border-slate-200 bg-white p-4" data-highlight={highlight}>
+  return <article ref={tile} className="inventory-tile min-w-0 rounded-[6px] border border-slate-200 bg-white p-4" data-highlight={highlight}>
     <div className="flex items-start gap-3"><MaterialPhoto material={material} size="h-12 w-12" />
-      <div className="min-w-0 flex-1"><button type="button" className="block max-w-full truncate text-left font-semibold text-slate-900 hover:text-blue-700" title={material.name} onClick={() => run("view")}>{material.name}</button>
+      <div className="min-w-0 flex-1"><button type="button" className="block min-h-9 max-w-full truncate text-left text-slate-900 hover:text-blue-700" title={material.name} onClick={() => run("view")}>{material.name}</button>
         <p className="mt-0.5 text-xs text-slate-500">Minimum {quantityText(material.effectiveMinimum)} {material.unit}</p></div>
       <Pill tone={tone}>{label}</Pill></div>
     <p className="mt-4 text-2xl font-semibold tabular-nums text-slate-900">{quantityText(material.stockQuantity)} <span className="text-sm font-medium text-slate-500">{material.unit}</span></p>
@@ -39,10 +39,10 @@ function MaterialTile({ material, highlight, onAction }: { material: Material; h
       <button type="button" className="inventory-tile-action" disabled={busy} onClick={() => run("waste")}>Waste</button>
       <details ref={menu} className="inventory-more relative ml-auto" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}>
         <summary className="inventory-tile-action" aria-label={`More actions for ${material.name}`}>More</summary>
-        <div className="absolute right-0 z-10 mt-1 grid min-w-40 gap-1 rounded-lg border border-slate-200 bg-white p-1 shadow-lg">
+        <div className="absolute right-0 z-10 mt-1 grid min-w-40 gap-1 rounded-[6px] border border-slate-200 bg-white p-1">
           {([["add", "Add stock"], ["count", "Count stock"], ...(manager ? [["edit", "Edit material"]] : [])] as [MaterialAction, string][]).map(([action, title]) =>
-            <button key={action} type="button" className="rounded px-3 py-2 text-left text-sm hover:bg-slate-50" onClick={() => run(action)}>{title}</button>)}
-          {manager && <button type="button" className="rounded px-3 py-2 text-left text-sm text-red-700 hover:bg-red-50" onClick={() => run("archive")}><Archive size={14} className="mr-2 inline" />Archive</button>}
+            <button key={action} type="button" className="h-9 rounded px-3 text-left hover:bg-slate-50" onClick={() => run(action)}>{title}</button>)}
+          {manager && <button type="button" className="h-9 rounded px-3 text-left text-red-700 hover:bg-red-50" onClick={() => run("archive")}><Archive size={14} className="mr-2 inline" />Archive</button>}
         </div>
       </details>
     </div>
@@ -64,7 +64,7 @@ export function MaterialsTab({ data, highlight, onAdd, onCount, onAction }: {
   return <section className="space-y-4">
     <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
       <div className="min-w-0 flex-1"><h2 className="text-base font-semibold text-slate-900">Materials</h2><p className="mt-1 text-sm text-slate-500">Choose a category to review stock.</p></div>
-      <label className="relative min-w-0 flex-1"><Search className="absolute left-3 top-3.5 h-4 w-4 text-slate-400" /><span className="sr-only">Search materials</span>
+      <label className="relative min-w-0 flex-1"><Search className="absolute left-3 top-4 h-4 w-4 text-slate-400" /><span className="sr-only">Search materials</span>
         <input type="search" className={`${inputClass} pl-9`} placeholder="Search materials" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
       <button type="button" className={secondaryClass} onClick={onCount}>Count stock</button>
     </div>
@@ -83,7 +83,7 @@ export function MaterialDetailDialog({ material, onClose }: { material: Material
   const detail = useQuery({ queryKey: [...inventoryKey(scope), "material", material.id], queryFn: ({ signal }) => getInventory<MaterialDetail>(scope, `materials/${material.id}`, signal) });
   const data = detail.data;
   return <Modal title={material.name} onClose={onClose}>
-    <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-lg bg-slate-50 p-4"><span className="text-sm text-slate-600">Current stock</span>
+    <div className="flex flex-wrap items-baseline justify-between gap-2 rounded-[6px] bg-slate-50 p-4"><span className="text-sm text-slate-600">Current stock</span>
       <strong className="text-xl tabular-nums">{quantityText(data?.stockQuantity ?? material.stockQuantity)} {material.unit}</strong></div>
     {detail.isError && <Notice retry={() => void detail.refetch()}>{errorText(detail.error)}</Notice>}
     {detail.isPending && <Muted>Loading material…</Muted>}
@@ -116,14 +116,14 @@ export function PurchasesTab({ onNew, onOpen, onSupplier, onHistory }: {
       {!purchases.data?.length ? !purchases.isError && <Muted>{purchases.isPending ? "Loading purchases…" : "No purchases recorded yet."}</Muted> :
         <div className="max-h-[60dvh] overflow-auto"><table className="inventory-table min-w-[640px]"><thead><tr>{["Purchase", "Date", "Supplier", "Status", "Lines", ...(manager ? ["Total"] : []), "Action"].map((title) => <th key={title}>{title}</th>)}</tr></thead>
           <tbody>{purchases.data.map((row) => <tr key={row.id}><td><button type="button" className={linkClass} onClick={() => onOpen(row)}>{row.purchaseNumber}</button></td><td>{dateText(row.purchaseDate)}</td><td>{row.supplier || "Not set"}</td>
-            <td><Pill tone={row.status === "draft" ? undefined : "good"}>{row.status === "draft" ? "Draft" : "Received"}</Pill></td><td>{row.lineCount}</td>
+            <td><span className="px-2.5 text-xs">{row.status === "draft" ? "Draft" : "Received"}</span></td><td>{row.lineCount}</td>
             {manager && <td>{moneyText(row.totalAmount, currency)}{row.pricesMissing && <span className="block text-xs text-amber-700">Prices missing</span>}</td>}
             <td>{row.status === "draft" ? <button type="button" className={linkClass} disabled={busy} onClick={() => void save(`purchases/${row.id}/receive`, "post", {}, "Delivery received and stock updated.")}>Receive delivery</button>
               : manager && row.pricesMissing ? <button type="button" className={linkClass} onClick={() => onOpen(row)}>Add prices</button> : "—"}</td></tr>)}</tbody></table></div>}
     </Panel>
     {manager && <Panel title="Suppliers" action={<button type="button" className={secondaryClass} onClick={() => onSupplier()}><Plus size={16} />Add supplier</button>}>
       {suppliers.isError && <Notice retry={() => void suppliers.refetch()}>{errorText(suppliers.error)}</Notice>}
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{suppliers.data?.map((row) => <article key={row.id} className="min-w-0 rounded-lg border border-slate-200 p-4 [overflow-wrap:anywhere]">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{suppliers.data?.map((row) => <article key={row.id} className="min-w-0 rounded-[6px] border border-slate-200 p-4 [overflow-wrap:anywhere]">
         <h3 className="font-semibold">{row.name}</h3><p className="mt-1 text-sm text-slate-600">{row.contactPerson || "Contact not set"}{row.phone && ` · ${row.phone}`}</p>
         <p className="mt-2 text-xs text-slate-500">{row.email || "No email"}{row.taxNumber && ` · ${row.taxNumber}`}</p>{row.address && <p className="mt-2 text-sm text-slate-600">{row.address}</p>}
         <p className="mt-3 border-t border-slate-100 pt-3 text-xs text-slate-500">{row.purchaseCount} {row.purchaseCount === 1 ? "purchase" : "purchases"} · {moneyText(row.totalSpend, currency)} total</p>
@@ -215,7 +215,7 @@ export function HistoryTab({ data, filters, setFilters, onCorrections }: {
     </div>
     {warnings.length > 0 && <div className="mb-4"><Notice tone="warn"><strong>Treat these numbers with care.</strong> {warnings.join(" ")}</Notice></div>}
     {report.isError ? <Notice retry={() => void report.refetch()}>{errorText(report.error)}</Notice> : report.isPending ? <Muted>Loading report…</Muted> : !rows.length ? <Muted>No records match this report.</Muted> :
-      <div className="inventory-report-scroll max-h-[65dvh] overflow-auto"><table className={`inventory-table ${columns.length > 9 ? "min-w-[1250px]" : "min-w-[700px]"}`} data-dense><thead><tr>{columns.map((key) => <th key={key}>{wholeLabel(key)}</th>)}</tr></thead>
+      <div className="inventory-report-scroll max-h-[65dvh] overflow-auto"><table className={`inventory-table ${columns.length > 9 ? "min-w-[1400px]" : "min-w-[700px]"}`} data-dense><thead><tr>{columns.map((key) => <th key={key}>{wholeLabel(key)}</th>)}</tr></thead>
         <tbody>{rows.map((row, index) => <tr key={String(row.id ?? index)}>{columns.map((key) => <td key={key}>{key === "order" && row[key] ? String(row[key]).slice(0, 8) : reportCell(key, row[key], currency)}</td>)}</tr>)}</tbody></table></div>}
   </Panel>;
 }
@@ -280,7 +280,7 @@ function SettingsForm({ settings, onCategory, onItems }: { settings: Settings; o
         <Field label="Daily digest time"><input type="time" required className={inputClass} value={draft.digestTime} onChange={(event) => set("digestTime", event.target.value)} /></Field>
         <Field label="High variance above (%)" hint="Warn when a count differs from expected stock by more than this."><input type="number" min="1" max="100" required className={inputClass} value={draft.varianceThreshold} onChange={(event) => set("varianceThreshold", Number(event.target.value))} /></Field>
       </div>
-      <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2">{Object.entries(alertLabels).map(([type, label]) => <label key={type} className="flex min-h-10 items-center gap-2 text-sm text-slate-700">
+      <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2">{Object.entries(alertLabels).map(([type, label]) => <label key={type} className="flex min-h-10 items-center gap-2 text-slate-700">
         <input type="checkbox" checked={draft.alertTypes.includes(type)} onChange={(event) => set("alertTypes", event.target.checked ? [...draft.alertTypes, type] : draft.alertTypes.filter((entry) => entry !== type))} />{label}</label>)}</div>
       <p className="text-xs text-slate-500">Negative stock is always shown, because it means a delivery, count or recipe is wrong.</p>
       <div className="mt-4 flex flex-wrap items-center gap-2"><input type="email" aria-label="Alert recipient email" placeholder="Alert recipient email" className={`${inputClass} max-w-sm`} value={email} onChange={(event) => setEmail(event.target.value)} />
@@ -297,7 +297,7 @@ function SettingsForm({ settings, onCategory, onItems }: { settings: Settings; o
       </div>
     </Panel>
     <Panel title="Categories" action={<button type="button" className={secondaryClass} onClick={() => onCategory()}><Plus size={15} />Add category</button>}>
-      <div className="flex flex-wrap gap-2">{settings.categories.map((entry) => <button key={entry.id} type="button" className="rounded-full border border-slate-200 px-3 py-2 text-sm hover:bg-slate-50" onClick={() => onCategory(entry)}>{entry.name} · Rename</button>)}</div>
+      <div className="flex flex-wrap gap-2">{settings.categories.map((entry) => <button key={entry.id} type="button" className="h-9 rounded-[6px] border border-slate-200 px-3 hover:bg-slate-50" onClick={() => onCategory(entry)}>{entry.name} · Rename</button>)}</div>
       {!settings.categories.length && <Muted>Add a category before adding materials.</Muted>}
     </Panel>
     <Panel title="Menu items without a recipe" action={<button type="button" className={secondaryClass} onClick={onItems}>Review items</button>}><p className="text-sm text-slate-600">Choose which items are not tracked, such as bottled water.</p></Panel>
