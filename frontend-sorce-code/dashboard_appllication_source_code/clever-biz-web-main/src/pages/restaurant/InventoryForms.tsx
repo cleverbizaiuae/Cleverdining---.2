@@ -1,261 +1,406 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Plus, X } from "lucide-react";
-import { dateText, moneyText, reasons, units, type Category, type Material, type Settings, type Supplier } from "./inventory";
+import { useRef, useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Box, Plus } from "lucide-react";
+import { errorText } from "./tableService";
+import {
+  dateText, getInventory, inventoryKey, moneyText, quantityText, readPhoto, reasons, units,
+  type Category, type ItemLink, type Material, type PrepRecipe, type Purchase, type Supplier,
+} from "./inventory";
+import {
+  areaClass, buttonClass, CategoryTabs, DialogFooter, Field, inputClass, linkClass, Modal, Muted, Notice, Panel, secondaryClass, useInventoryTools,
+} from "./InventoryUi";
 
-export function InventoryDialog({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const node = ref.current;
-    node?.showModal();
-    return () => node?.close();
-  }, []);
-  return <dialog ref={ref} className="inventory-dialog" aria-labelledby="inventory-dialog-title"
-    onCancel={(event) => { event.preventDefault(); close(); }}>
-    <div className="inventory-dialog-shell">
-      <header><h2 id="inventory-dialog-title">{title}</h2><button type="button" className="inventory-button inventory-icon" aria-label="Close" onClick={close}><X size={18} /></button></header>
-      <div className="inventory-dialog-body">{children}</div>
-    </div>
-  </dialog>;
+type Close = { onClose: () => void };
+const text = (data: FormData, name: string) => String(data.get(name) ?? "").trim();
+const orNull = (data: FormData, name: string) => text(data, name) || null;
+const stamp = (data: FormData) => (text(data, "recordedAt") ? { recordedAt: new Date(text(data, "recordedAt")).toISOString() } : {});
+const Recorded = () => <Field label="Recorded date and time"><input type="datetime-local" name="recordedAt" className={inputClass} /></Field>;
+
+export function MaterialPhoto({ material, size }: { material: Material; size: string }) {
+  return material.image ? <img src={material.image} alt="" loading="lazy" className={`${size} shrink-0 rounded-lg object-cover`} />
+    : <span className={`grid ${size} shrink-0 place-items-center rounded-lg bg-slate-100 text-slate-500`}><Box size={20} /></span>;
 }
 
-type Save = (values: Record<string, unknown>, repeat?: boolean) => void;
-const optional = (value: FormDataEntryValue | null) => value ? String(value) : null;
-const value = (data: FormData, name: string) => String(data.get(name) ?? "").trim();
-export const inventoryField = "inventory-field";
-export const inventoryPrimary = "inventory-button inventory-primary";
-
-export function StockForm({ mode, materials, categories, manager, busy, material, save, repeat, waste }: {
-  mode: "usage" | "add-stock" | "count"; materials: Material[]; categories: Category[]; manager: boolean; busy: boolean;
-  material?: Material; save: Save; repeat?: boolean; waste?: boolean;
+export function UsageDialog({ materials, categories, material, waste, onClose }: Close & {
+  materials: Material[]; categories: Category[]; material?: Material; waste?: boolean;
 }) {
+  const { manager, busy, problem, save } = useInventoryTools();
   const [category, setCategory] = useState(material?.categoryId ?? "");
   const [materialId, setMaterial] = useState(material?.id ?? "");
   const [amount, setAmount] = useState("");
-  const [reason, setReason] = useState(mode === "add-stock" ? (manager ? "Opening stock" : "Delivery received") : waste ? "Wastage" : "");
-  const chosen = materials.find(({ id }) => id === materialId);
-  const available = materials.filter((item) => !category || item.categoryId === category);
+  const [reason, setReason] = useState(waste ? "Wastage" : "");
+  const [another, setAnother] = useState(false);
+  const chosen = materials.find((entry) => entry.id === materialId);
+  const visible = materials.filter((entry) => !category || entry.categoryId === category);
+  const step = !materialId ? (category ? 1 : 0) : !Number(amount) ? 2 : 3;
 
-  function submit(event: FormEvent<HTMLFormElement>) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const time = value(data, "recordedAt");
-    const repeatRequested = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "another";
-    save({ ...(mode === "count" ? { countedQuantity: amount } : { quantity: amount }),
-      ...(mode === "usage" ? { materialId } : {}), reason, note: value(data, "note"),
-      ...(time ? { recordedAt: new Date(time).toISOString() } : {}),
-      ...(mode === "add-stock" ? { expiryDate: optional(data.get("expiryDate")),
-        ...(manager && value(data, "unitCost") ? { unitCost: value(data, "unitCost") } : {}) } : {}),
-    }, repeatRequested);
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const saved = await save("usage", "post", { materialId, quantity: amount, reason, note: text(data, "note"), ...stamp(data) }, "Stock use saved.");
+    if (!saved) return;
+    if (!another) return onClose();
+    form.reset();
+    setAmount("");
+    setReason("");
   }
 
-  return <form className="inventory-form" onSubmit={submit}>
-    {!material && <>
-      <label>Category<select aria-label="Category" className={inventoryField} value={category} onChange={(event) => { setCategory(event.target.value); setMaterial(""); }}>
-        <option value="">All</option>{categories.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-      </select></label>
-      <label>Material<select aria-label="Material" className={inventoryField} value={materialId} onChange={(event) => setMaterial(event.target.value)} required>
-        <option value="">Choose material</option>{available.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-      </select></label>
-      {!available.length && <p className="inventory-muted">No materials found in this category.</p>}
-    </>}
-    <label>{mode === "count" ? "Counted quantity" : "Quantity"}{chosen && ` (${chosen.unit})`}
-      <input className={inventoryField} value={amount} type="number" inputMode="decimal" step=".0001" min={mode === "count" ? 0 : ".0001"} max="1000000000"
-        onChange={(event) => setAmount(event.target.value)} required />
-    </label>
-    {mode === "usage" && <div className="inventory-keypad" aria-label="Quantity keypad">
-      {["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "⌫"].map((key) => <button key={key} type="button" className="inventory-button"
-        aria-label={key === "⌫" ? "Delete digit" : undefined}
-        onClick={() => setAmount((current) => key === "⌫" ? current.slice(0, -1) : key === "." && current.includes(".") ? current : current + key)}>{key}</button>)}
-      <button type="button" className="inventory-button inventory-keypad-clear" onClick={() => setAmount("")}>Clear amount</button>
-    </div>}
-    <label>Reason{mode === "usage" ? <select aria-label="Reason" className={inventoryField} value={reason} onChange={(event) => setReason(event.target.value)} required>
-      <option value="">Choose reason</option>{reasons.map((item) => <option key={item}>{item}</option>)}
-    </select> : <input className={inventoryField} value={reason} onChange={(event) => setReason(event.target.value)} minLength={2} maxLength={100} required />}</label>
-    {mode === "add-stock" && <div className="inventory-fields">
-      {manager && <label>Unit cost<input name="unitCost" type="number" min="0" step=".0001" className={inventoryField} /></label>}
-      <label>Expiry date<input type="date" name="expiryDate" className={inventoryField} /></label>
-    </div>}
-    {manager && <label>Recorded date and time<input className={inventoryField} name="recordedAt" type="datetime-local" /></label>}
-    <label>Note<textarea maxLength={2000} className={inventoryField} name="note" rows={2} /></label>
-    <div className="inventory-actions">
-      <button className={inventoryPrimary} disabled={busy || !chosen || !reason || !amount}>Save</button>
-      {repeat && <button className="inventory-button" value="another" disabled={busy || !chosen || !reason || !amount}>Save and add another</button>}
-    </div>
-  </form>;
+  return <Modal title="Record stock use or waste" size="large" busy={busy} problem={problem} onClose={onClose}>
+    <ol className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Stock use steps">
+      {["Category", "Material", "Quantity", "Reason"].map((label, index) => <li key={label} aria-current={step === index ? "step" : undefined}
+        className={`flex min-h-12 items-center gap-2 rounded-lg border px-3 text-sm ${step === index ? "border-blue-600 bg-blue-50 font-semibold text-blue-900" : "border-slate-200 bg-white text-slate-500"}`}>
+        <span className="grid h-6 w-6 shrink-0 place-items-center rounded-full bg-slate-100 text-xs">{index + 1}</span>{label}</li>)}
+    </ol>
+    <Panel title="1. Choose a category">
+      <CategoryTabs label="Stock use categories" value={category} options={[{ id: "", name: "All" }, ...categories]}
+        onChange={(id) => { setCategory(id); setMaterial(""); }} />
+    </Panel>
+    <Panel title="2. Choose a material">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+        {visible.map((entry) => <button key={entry.id} type="button" aria-pressed={materialId === entry.id} onClick={() => setMaterial(entry.id)}
+          className={`flex min-h-28 min-w-0 items-center gap-3 rounded-xl border p-3 text-left ${materialId === entry.id ? "border-blue-600 bg-blue-50 ring-1 ring-blue-100" : "border-slate-200 bg-white hover:bg-slate-50"}`}>
+          <MaterialPhoto material={entry} size="h-14 w-14" />
+          <span className="min-w-0 flex-1"><span className="block text-sm font-semibold leading-5 text-slate-900 [overflow-wrap:anywhere]">{entry.name}</span>
+            <span className="mt-1 block text-xs tabular-nums text-slate-600">{quantityText(entry.stockQuantity)} {entry.unit} in stock</span></span>
+        </button>)}
+        {!visible.length && <p className="col-span-full py-3 text-sm text-slate-500">No materials in this category.</p>}
+      </div>
+    </Panel>
+    {chosen && <Panel title="3. Enter quantity and reason"><form onSubmit={submit} className="space-y-6">
+      <div className="grid gap-6 lg:grid-cols-2">
+        <div className="min-w-0">
+          <p className="mb-2 text-sm font-medium text-slate-700">Amount used</p>
+          <div className="flex min-h-16 overflow-hidden rounded-lg border border-slate-300 focus-within:border-blue-500 focus-within:ring-2 focus-within:ring-blue-100">
+            <input autoFocus required type="number" inputMode="decimal" min="0.001" step="0.001" value={amount} onChange={(event) => setAmount(event.target.value)}
+              aria-label={`Amount used in ${chosen.unit}`} className="min-w-0 flex-1 border-0 bg-white px-4 text-2xl font-semibold tabular-nums text-slate-900 outline-none" />
+            <span className="flex min-w-16 items-center justify-center border-l border-slate-200 bg-slate-50 px-3 text-sm font-semibold text-slate-600">{chosen.unit}</span>
+          </div>
+          <p className="mt-2 text-sm text-slate-500">Recorded stock: {quantityText(chosen.stockQuantity)} {chosen.unit}</p>
+          <div className="mt-4 flex max-w-sm justify-end"><button type="button" className="min-h-10 rounded-lg px-3 text-sm font-medium text-slate-600 hover:bg-slate-100" onClick={() => setAmount("")}>Clear amount</button></div>
+          <div className="grid max-w-sm grid-cols-3 gap-2" role="group" aria-label="Quantity keypad">
+            {["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "⌫"].map((key) => <button key={key} type="button" aria-label={key === "⌫" ? "Delete last digit" : undefined}
+              className="min-h-14 rounded-lg border border-slate-300 bg-white text-lg font-semibold text-slate-800 active:bg-slate-100"
+              onClick={() => setAmount((current) => key === "⌫" ? current.slice(0, -1) : key !== "." ? current + key : current.includes(".") ? current : (current || "0") + key)}>{key}</button>)}
+          </div>
+        </div>
+        <div className="min-w-0">
+          <p className="mb-2 text-sm font-medium text-slate-700">4. Choose a reason</p>
+          <div className="grid grid-cols-2 gap-2">{reasons.map((entry) => <button key={entry} type="button" aria-pressed={reason === entry} onClick={() => setReason(entry)}
+            className={`min-h-12 rounded-lg border px-3 text-left text-sm ${reason === entry ? "border-blue-600 bg-blue-50 font-medium text-blue-900" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"}`}>{entry}</button>)}</div>
+        </div>
+      </div>
+      <div className="grid gap-4 border-t border-slate-100 pt-5 sm:grid-cols-2">
+        <Field label="Optional note" wide><textarea name="note" maxLength={2000} className={areaClass} /></Field>
+        {manager && <Recorded />}
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
+        <label className="flex min-h-12 items-center gap-2 text-sm text-slate-700"><input type="checkbox" checked={another} onChange={(event) => setAnother(event.target.checked)} />Save and add another</label>
+        <button className={`${buttonClass} ml-auto min-h-14 min-w-40`} disabled={busy || !Number(amount) || !reason}>Save</button>
+      </div>
+    </form></Panel>}
+  </Modal>;
 }
 
-export function MaterialForm({ material, categories, suppliers, busy, save }: {
-  material?: Material; categories: Category[]; suppliers: Supplier[]; busy: boolean; save: Save;
-}) {
+export function AddStockDialog({ material, onClose }: Close & { material: Material }) {
+  const { manager, busy, problem, save } = useInventoryTools();
+  const [amount, setAmount] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    if (await save(`materials/${material.id}/add-stock`, "post", {
+      quantity: amount, reason: text(data, "reason"), note: text(data, "note"), expiryDate: orNull(data, "expiryDate"),
+      ...(orNull(data, "purchaseDate") ? { purchaseDate: text(data, "purchaseDate") } : {}),
+      ...(orNull(data, "unitCost") ? { unitCost: text(data, "unitCost") } : {}),
+    }, "Stock added and batch recorded.")) onClose();
+  }
+  return <Modal title={`Add stock · ${material.name}`} busy={busy} problem={problem} onClose={onClose}>
+    <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700 sm:col-span-2">Current stock: <strong>{quantityText(material.stockQuantity)} {material.unit}</strong></p>
+      <Field label={`Amount added (${material.unit})`}><input required type="number" min="0.001" step="0.001" value={amount} onChange={(event) => setAmount(event.target.value)} className={inputClass} /></Field>
+      {manager && <Field label="Unit cost"><input name="unitCost" type="number" min="0" step="0.0001" className={inputClass} /></Field>}
+      {manager && <Field label="Purchase date"><input name="purchaseDate" type="date" className={inputClass} /></Field>}
+      <Field label="Expiry date"><input name="expiryDate" type="date" className={inputClass} /></Field>
+      <Field label="Reason" wide><select name="reason" className={inputClass}><option>Delivery received</option><option>Transfer in</option><option>Found stock</option></select></Field>
+      <Field label="Note" wide><input name="note" maxLength={2000} className={inputClass} /></Field>
+      <p className="text-sm text-slate-600 sm:col-span-2">New total: <strong>{quantityText(Number(material.stockQuantity) + Number(amount))} {material.unit}</strong></p>
+      <DialogFooter busy={busy} onCancel={onClose}><button className={buttonClass} disabled={busy}>Save stock</button></DialogFooter>
+    </form>
+  </Modal>;
+}
+
+export function CountDialog({ material, tracking, onClose }: Close & { material: Material; tracking: boolean }) {
+  const { manager, busy, problem, save } = useInventoryTools();
+  const [amount, setAmount] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    if (await save(`materials/${material.id}/count`, "post", { countedQuantity: amount, reason: text(data, "reason"), note: text(data, "note"), ...stamp(data) },
+      "Stock count saved.")) onClose();
+  }
+  return <Modal title={`Count stock · ${material.name}`} busy={busy} problem={problem} onClose={onClose}>
+    <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700 sm:col-span-2">Recorded: <strong>{quantityText(material.stockQuantity)} {material.unit}</strong></p>
+      <Field label={`Counted amount (${material.unit})`} wide><input required autoFocus type="number" min="0" step="0.001" value={amount} onChange={(event) => setAmount(event.target.value)} className={inputClass} /></Field>
+      {amount !== "" && <p className="text-sm text-slate-600 sm:col-span-2">Difference: <strong>{quantityText(Number(amount) - Number(material.stockQuantity))} {material.unit}</strong></p>}
+      <Field label="Reason" wide><input name="reason" required minLength={2} maxLength={100} defaultValue={tracking ? "Stock count" : "Opening count"} className={inputClass} /></Field>
+      <Field label="Note" wide><input name="note" maxLength={2000} className={inputClass} /></Field>
+      {manager && <Recorded />}
+      <DialogFooter busy={busy} onCancel={onClose}><button className={buttonClass} disabled={busy}>Save count</button></DialogFooter>
+    </form>
+  </Modal>;
+}
+
+/** Count many materials in one sitting. A blank line is not counted, which is not the same as zero. */
+export function CountSheet({ title, materials, reason, onClose }: Close & { title: string; materials: Material[]; reason: string }) {
+  const { busy, problem, save } = useInventoryTools();
+  const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const entered = materials.filter((entry) => (amounts[entry.id] ?? "") !== "");
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    for (const material of entered) {
+      if (!await save(`materials/${material.id}/count`, "post", { countedQuantity: amounts[material.id], reason }, "Stock counts saved.")) return;
+      // Clear each saved line, so trying again after a problem cannot repeat it.
+      setAmounts((current) => ({ ...current, [material.id]: "" }));
+    }
+    onClose();
+  }
+  return <Modal title={title} size="wide" busy={busy} problem={problem} onClose={onClose}>
+    <form onSubmit={submit} className="space-y-4">
+      <p className="text-sm text-slate-600">Enter what is on the shelf now. Enter 0 if there is none. Lines left blank are not counted.</p>
+      <div className="divide-y divide-slate-100">{materials.map((material) => <label key={material.id} className="grid grid-cols-[minmax(0,1fr)_minmax(120px,180px)] items-center gap-3 py-2.5 text-sm">
+        <span className="min-w-0"><span className="block font-medium text-slate-900 [overflow-wrap:anywhere]">{material.name}</span>
+          <span className="text-xs text-slate-500">Recorded {quantityText(material.stockQuantity)} {material.unit}</span></span>
+        <span className="flex items-center gap-2"><input type="number" min="0" step="0.001" className={inputClass} aria-label={`Counted ${material.name} in ${material.unit}`}
+          value={amounts[material.id] ?? ""} onChange={(event) => setAmounts({ ...amounts, [material.id]: event.target.value })} /><span className="w-11 text-slate-500">{material.unit}</span></span>
+      </label>)}</div>
+      {!materials.length && <Muted>There is nothing to count.</Muted>}
+      <DialogFooter busy={busy} onCancel={onClose}><button className={buttonClass} disabled={busy || !entered.length}>Save {entered.length || ""} {entered.length === 1 ? "count" : "counts"}</button></DialogFooter>
+    </form>
+  </Modal>;
+}
+
+export function MaterialDialog({ material, categories, onClose }: Close & { material?: Material; categories: Category[] }) {
+  const { scope, busy, problem, save } = useInventoryTools();
+  const [unit, setUnit] = useState<string>(material?.unit ?? "kg");
   const [image, setImage] = useState(material?.image ?? "");
-  const [imageError, setImageError] = useState("");
-  function submit(event: FormEvent<HTMLFormElement>) {
+  const [photoProblem, setPhotoProblem] = useState("");
+  const suppliers = useQuery({ queryKey: [...inventoryKey(scope), "suppliers"], queryFn: ({ signal }) => getInventory<Supplier[]>(scope, "suppliers", signal), staleTime: 60000 });
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    save({ name: value(data, "name"), categoryId: value(data, "categoryId"), unit: value(data, "unit"), image,
-      minimumQuantity: value(data, "minimumQuantity") || "0", shelfLifeDays: optional(data.get("shelfLifeDays")),
-      preferredSupplierId: optional(data.get("preferredSupplierId")),
-      ...(!material ? { initialQuantity: value(data, "initialQuantity") || "0", initialUnitCost: optional(data.get("initialUnitCost")),
-        initialExpiryDate: optional(data.get("initialExpiryDate")) } : {}),
-    });
+    const values = {
+      name: text(data, "name"), categoryId: text(data, "categoryId"), unit, image, minimumQuantity: text(data, "minimumQuantity") || "0",
+      shelfLifeDays: orNull(data, "shelfLifeDays"), preferredSupplierId: orNull(data, "preferredSupplierId"), station: text(data, "station"),
+      yieldPercent: text(data, "yieldPercent") || "100", countFrequency: text(data, "countFrequency"),
+      // Blank opening stock means "not counted yet", so it is sent as empty instead of zero.
+      ...(!material ? { initialUnitCost: orNull(data, "initialUnitCost"), initialQuantity: orNull(data, "initialQuantity"), initialExpiryDate: orNull(data, "initialExpiryDate") } : {}),
+    };
+    if (await save(material ? `materials/${material.id}` : "materials", material ? "patch" : "post", values, material ? "Material updated." : "Material added.")) onClose();
   }
-  return <form className="inventory-form" onSubmit={submit}>
-    {!categories.length && <p role="status">Add a category in Settings before creating a material.</p>}
-    <label>Material name<input name="name" defaultValue={material?.name} maxLength={120} required className={inventoryField} /></label>
-    <div className="inventory-fields">
-      <label>Category<select aria-label="Category" name="categoryId" defaultValue={material?.categoryId} className={inventoryField} required>
-        {categories.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
-      </select></label>
-      <label>Unit<select aria-label="Unit" name="unit" defaultValue={material?.unit ?? "kg"} className={inventoryField}>{units.map((unit) => <option key={unit}>{unit}</option>)}</select></label>
-      <label>Minimum quantity<input type="number" name="minimumQuantity" className={inventoryField} min="0" step=".0001" defaultValue={material?.minimumQuantity ?? "0"} /></label>
-      <label>Shelf life (days)<input type="number" name="shelfLifeDays" className={inventoryField} min="0" max="3650" defaultValue={material?.shelfLifeDays ?? ""} /></label>
-    </div>
-    <label>Preferred supplier<select aria-label="Preferred supplier" className={inventoryField} name="preferredSupplierId" defaultValue={material?.preferredSupplierId ?? ""}>
-      <option value="">Choose later</option>{suppliers.map((supplier) => <option key={supplier.id} value={supplier.id}>{supplier.name}</option>)}
-    </select></label>
-    <label>Photo<input type="file" accept="image/png,image/jpeg,image/webp" className={inventoryField} onChange={(event) => {
-      const file = event.target.files?.[0];
-      if (!file) return;
-      if (file.size > 2000000 || !["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
-        setImageError("Choose a PNG, JPEG, or WebP image under 2 MB.");
-        return;
-      }
-      setImageError("");
-      const reader = new FileReader();
-      reader.onload = () => setImage(String(reader.result || ""));
-      reader.readAsDataURL(file);
-    }} /></label>
-    {imageError && <p role="alert" className="inventory-error">{imageError}</p>}
-    {image && <div className="inventory-actions"><img className="inventory-thumb" src={image} alt="Material preview" />
-      <button type="button" className="inventory-button" onClick={() => setImage("")}>Remove photo</button></div>}
-    {!material && <div className="inventory-fields">
-      <label>Opening quantity<input type="number" name="initialQuantity" className={inventoryField} min="0" step=".0001" /></label>
-      <label>Opening unit cost<input type="number" name="initialUnitCost" className={inventoryField} min="0" step=".0001" /></label>
-      <label>Opening expiry date<input type="date" name="initialExpiryDate" className={inventoryField} /></label>
-    </div>}
-    <button className={inventoryPrimary} disabled={busy || !categories.length}>Save material</button>
-  </form>;
+  return <Modal title={material ? "Edit material" : "Add material"} size="wide" busy={busy} problem={problem} onClose={onClose}>
+    {!categories.length && <Notice tone="warn">Add a category in Settings before adding a material.</Notice>}
+    <form onSubmit={submit} className="grid gap-5 p-1 sm:grid-cols-2">
+      <Field label="Material name" wide><input name="name" required maxLength={120} defaultValue={material?.name} className={inputClass} /></Field>
+      <Field label="Category"><select name="categoryId" required defaultValue={material?.categoryId} className={inputClass}>{categories.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></Field>
+      <Field label="Unit"><select value={unit} onChange={(event) => setUnit(event.target.value)} className={inputClass}>{units.map((entry) => <option key={entry}>{entry}</option>)}</select></Field>
+      <Field label="Minimum stock"><input name="minimumQuantity" type="number" min="0" step="0.001" defaultValue={material ? Number(material.minimumQuantity) : 0} className={inputClass} /></Field>
+      <Field label="Shelf life in days"><input name="shelfLifeDays" type="number" min="0" max="3650" defaultValue={material?.shelfLifeDays ?? ""} className={inputClass} /></Field>
+      <Field label="Used by"><select name="station" defaultValue={material?.station ?? "kitchen"} className={inputClass}><option value="kitchen">Kitchen</option><option value="bar">Bar</option></select></Field>
+      <Field label="Count reminder"><select name="countFrequency" defaultValue={material?.countFrequency ?? "weekly"} className={inputClass}><option value="weekly">Every week</option><option value="daily">Every day</option></select></Field>
+      <Field label="Usable part (%)" hint="Lower this if some is lost to trimming or cleaning. At 80%, a recipe that needs 200 g takes 250 g from stock.">
+        <input name="yieldPercent" type="number" min="1" max="100" step="0.01" defaultValue={material ? Number(material.yieldPercent) : 100} className={inputClass} /></Field>
+      <Field label="Preferred supplier"><select key={suppliers.data ? "ready" : "loading"} name="preferredSupplierId" defaultValue={material?.preferredSupplierId ?? ""} className={inputClass}>
+        <option value="">Not set</option>{suppliers.data?.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></Field>
+      {!material && <>
+        <Field label={`Opening count (${unit})`} hint="Leave blank to count it later."><input name="initialQuantity" type="number" min="0" step="0.001" className={inputClass} /></Field>
+        <Field label="Opening unit cost"><input name="initialUnitCost" type="number" min="0" step="0.0001" className={inputClass} /></Field>
+        <Field label="Opening stock expiry" wide><input name="initialExpiryDate" type="date" className={inputClass} /></Field>
+      </>}
+      <Field label="Material photo" wide><input type="file" accept="image/png,image/jpeg,image/webp" className={`${inputClass} py-2`} onChange={(event) => {
+        const file = event.target.files?.[0];
+        if (!file) return;
+        setPhotoProblem("");
+        readPhoto(file).then(setImage, (failure) => setPhotoProblem(errorText(failure)));
+      }} /></Field>
+      {photoProblem && <div className="sm:col-span-2"><Notice>{photoProblem}</Notice></div>}
+      {image && <div className="sm:col-span-2"><img src={image} alt="Material preview" className="h-20 w-20 rounded-lg border border-slate-200 object-cover" />
+        <button type="button" className={`mt-2 text-sm ${linkClass}`} onClick={() => setImage("")}>Remove photo</button></div>}
+      <DialogFooter busy={busy} onCancel={onClose}><button className={buttonClass} disabled={busy || !categories.length || !suppliers.isFetched}>{material ? "Save changes" : "Add material"}</button></DialogFooter>
+    </form>
+  </Modal>;
 }
 
-export function PurchaseForm({ materials, suppliers, manager, busy, currency, save }: {
-  materials: Material[]; suppliers: Supplier[]; manager: boolean; busy: boolean; currency?: string; save: Save;
-}) {
-  const emptyLine = () => ({ materialId: materials[0]?.id ?? "", quantity: "", unitPrice: "", expiryDate: "" });
-  const [lines, setLines] = useState([emptyLine()]);
+const emptyLine = { materialId: "", quantity: "", unitPrice: "", expiryDate: "" };
+export function PurchaseDialog({ materials, onClose }: Close & { materials: Material[] }) {
+  const { scope, manager, currency, busy, problem, save } = useInventoryTools();
+  const [lines, setLines] = useState([{ ...emptyLine, materialId: materials[0]?.id ?? "" }]);
   const [tax, setTax] = useState("0");
   const [discount, setDiscount] = useState("0");
-  const update = (index: number, key: keyof ReturnType<typeof emptyLine>, value: string) => setLines((current) =>
-    current.map((line, row) => index === row ? { ...line, [key]: value } : line));
-  function submit(event: FormEvent<HTMLFormElement>) {
+  const suppliers = useQuery({ queryKey: [...inventoryKey(scope), "suppliers"], queryFn: ({ signal }) => getInventory<Supplier[]>(scope, "suppliers", signal), enabled: manager, staleTime: 60000 });
+  const update = (index: number, key: keyof typeof emptyLine, value: string) =>
+    setLines((current) => current.map((line, position) => position === index ? { ...line, [key]: value } : line));
+  const total = lines.reduce((sum, line) => sum + Number(line.quantity) * Number(line.unitPrice), Number(tax) - Number(discount));
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
     const status = (event.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "draft" ? "draft" : "received";
-    save({ status, note: value(data, "note"),
-      ...(manager ? { supplierId: optional(data.get("supplier")), taxAmount: tax || "0", discountAmount: discount || "0" } : {}),
-      lines: lines.map(({ materialId, quantity, unitPrice, expiryDate }) => ({ materialId, quantity,
-        expiryDate: expiryDate || null, ...(manager ? { unitPrice: unitPrice || null } : {}) })),
-    });
+    if (await save("purchases", "post", {
+      status, note: text(data, "note"), ...(manager ? { supplierId: orNull(data, "supplierId"), taxAmount: tax || "0", discountAmount: discount || "0" } : {}),
+      lines: lines.map((line) => ({ materialId: line.materialId, quantity: line.quantity, expiryDate: line.expiryDate || null, ...(manager ? { unitPrice: line.unitPrice || null } : {}) })),
+    }, status === "draft" ? "Purchase saved as a draft." : "Delivery received and stock updated.")) onClose();
   }
-  return <form className="inventory-form" onSubmit={submit}>
-    {manager && <label>Supplier<select aria-label="Supplier" name="supplier" className={inventoryField}><option value="">Choose later</option>
-      {suppliers.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></label>}
-    {lines.map((line, index) => <fieldset className="inventory-fields inventory-purchase-line" key={index}>
-      <legend>Material {index + 1}</legend>
-      <label>Material<select aria-label="Material" className={inventoryField} value={line.materialId} required onChange={(event) => update(index, "materialId", event.target.value)}>
-        {materials.map((material) => <option key={material.id} value={material.id}>{material.name} ({material.unit})</option>)}
-      </select></label>
-      <label>Quantity<input className={inventoryField} type="number" min=".0001" step=".0001" required value={line.quantity}
-        onChange={(event) => update(index, "quantity", event.target.value)} /></label>
-      {manager && <label>Unit price<input className={inventoryField} type="number" min="0" step=".0001" value={line.unitPrice}
-        onChange={(event) => update(index, "unitPrice", event.target.value)} /></label>}
-      <label>Expiry date<input className={inventoryField} type="date" value={line.expiryDate} onChange={(event) => update(index, "expiryDate", event.target.value)} /></label>
-      {lines.length > 1 && <button type="button" className="inventory-button" onClick={() => setLines(lines.filter((_, row) => row !== index))}>Remove line</button>}
-    </fieldset>)}
-    <button type="button" className="inventory-button" onClick={() => setLines([...lines, emptyLine()])} disabled={!materials.length || lines.length >= 100}>
-      <Plus size={16} /> Add another material
-    </button>
-    {manager && <>
-      <div className="inventory-fields">
-        <label>Purchase tax<input type="number" min="0" step=".01" className={inventoryField} value={tax} onChange={(event) => setTax(event.target.value)} /></label>
-        <label>Discount<input type="number" min="0" step=".01" className={inventoryField} value={discount} onChange={(event) => setDiscount(event.target.value)} /></label>
-      </div>
-      <strong>Estimated total {moneyText(Math.max(0, lines.reduce((sum, line) => sum + Number(line.quantity) * Number(line.unitPrice), 0)
-        + Number(tax) - Number(discount)), currency)}</strong>
-    </>}
-    <label>Note<textarea name="note" rows={2} maxLength={2000} className={inventoryField} /></label>
-    <div className="inventory-actions">
-      {manager && <button className="inventory-button" value="draft" disabled={busy || !materials.length}>Save as draft</button>}
-      <button className={inventoryPrimary} disabled={busy || !materials.length}>Add purchase</button>
-    </div>
-  </form>;
+  return <Modal title="New purchase or delivery" size="wide" busy={busy} problem={problem} onClose={onClose}>
+    <form onSubmit={submit} className="space-y-4">
+      {manager && <Field label="Supplier"><select name="supplierId" className={inputClass}><option value="">Choose later</option>
+        {suppliers.data?.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></Field>}
+      <div className="space-y-3">{lines.map((line, index) => <div key={index} className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-2">
+        <Field label="Material"><select required value={line.materialId} onChange={(event) => update(index, "materialId", event.target.value)} className={inputClass}>
+          <option value="">Choose material</option>{materials.map((entry) => <option key={entry.id} value={entry.id}>{entry.name} ({entry.unit})</option>)}</select></Field>
+        <Field label="Quantity"><input required type="number" min="0.001" step="0.001" value={line.quantity} onChange={(event) => update(index, "quantity", event.target.value)} className={inputClass} /></Field>
+        {manager && <Field label="Unit price"><input type="number" min="0" step="0.0001" value={line.unitPrice} onChange={(event) => update(index, "unitPrice", event.target.value)} className={inputClass} /></Field>}
+        <Field label="Expiry date"><input type="date" value={line.expiryDate} onChange={(event) => update(index, "expiryDate", event.target.value)} className={inputClass} /></Field>
+        {lines.length > 1 && <button type="button" className={`${secondaryClass} sm:col-span-2`} onClick={() => setLines(lines.filter((_, position) => position !== index))}>Remove line</button>}
+      </div>)}</div>
+      <button type="button" className={secondaryClass} disabled={lines.length >= 100} onClick={() => setLines([...lines, emptyLine])}><Plus size={15} />Add another material</button>
+      {manager && <>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Purchase tax"><input type="number" min="0" step="0.01" value={tax} onChange={(event) => setTax(event.target.value)} className={inputClass} /></Field>
+          <Field label="Discount"><input type="number" min="0" step="0.01" value={discount} onChange={(event) => setDiscount(event.target.value)} className={inputClass} /></Field>
+        </div>
+        <p className="rounded-lg bg-slate-50 px-4 py-3 text-sm text-slate-700">Estimated total: <strong>{moneyText(Math.max(0, total), currency)}</strong></p>
+      </>}
+      <Field label="Note"><textarea name="note" maxLength={2000} className={areaClass} /></Field>
+      {!manager && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">Prices are hidden. A manager can add them later.</p>}
+      <DialogFooter busy={busy} onCancel={onClose}>
+        {manager && <button value="draft" className={secondaryClass} disabled={busy}>Save as draft</button>}
+        <button className={buttonClass} disabled={busy}>Add purchase</button>
+      </DialogFooter>
+    </form>
+  </Modal>;
 }
 
-export function SupplierForm({ busy, taxLabel, save }: { busy: boolean; taxLabel: string; save: Save }) {
-  const fields = [["name", "Supplier name"], ["contactPerson", "Contact person"], ["phone", "Phone"], ["email", "Email"],
-    ["taxNumber", taxLabel], ["address", "Address"], ["notes", "Notes"]];
-  return <form className="inventory-form" onSubmit={(event) => {
+/** See a purchase and fill in prices that were not known on delivery. */
+export function PurchaseDetailDialog({ purchase, onClose }: Close & { purchase: Purchase }) {
+  const { scope, manager, currency, busy, problem, save } = useInventoryTools();
+  const detail = useQuery({ queryKey: [...inventoryKey(scope), "purchase", purchase.id], queryFn: ({ signal }) => getInventory<Purchase>(scope, `purchases/${purchase.id}`, signal) });
+  const editable = manager && purchase.status === "received";
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    save(Object.fromEntries(fields.map(([key]) => [key, value(data, key)])));
-  }}>
-    <div className="inventory-fields">{fields.map(([key, label]) => <label key={key}>{label}
-      {key === "address" || key === "notes" ? <textarea className={inventoryField} name={key} rows={2} /> :
-        <input className={inventoryField} name={key} type={key === "email" ? "email" : key === "phone" ? "tel" : "text"} required={key === "name"} />}
-    </label>)}</div>
-    <button className={inventoryPrimary} disabled={busy}>Save supplier</button>
-  </form>;
+    if (await save(`purchases/${purchase.id}/prices`, "put", {
+      lines: detail.data?.lines?.map((line) => ({ id: line.id, unitPrice: orNull(data, `price-${line.id}`) })),
+      taxAmount: text(data, "tax") || "0", discountAmount: text(data, "discount") || "0",
+    }, "Purchase prices saved.")) onClose();
+  }
+  return <Modal title={purchase.purchaseNumber} busy={busy} problem={problem} onClose={onClose}>
+    {detail.isError && <Notice retry={() => void detail.refetch()}>{errorText(detail.error)}</Notice>}
+    {detail.isPending && <Muted>Loading purchase…</Muted>}
+    {detail.data && <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <p className="text-sm text-slate-600 sm:col-span-2">{dateText(purchase.purchaseDate)} · {purchase.supplier || "Supplier not set"}{manager && <> · <strong>{moneyText(detail.data.totalAmount, currency)}</strong></>}</p>
+      <div className="divide-y divide-slate-100 sm:col-span-2">{detail.data.lines?.map((line) => <div key={line.id} className="grid grid-cols-[minmax(0,1fr)_minmax(110px,170px)] items-center gap-3 py-2.5 text-sm">
+        <span><span className="block font-medium">{line.material}</span><span className="text-xs text-slate-500">{quantityText(line.quantity)} · {line.expiryDate ? `Expires ${dateText(line.expiryDate)}` : "No expiry"}</span></span>
+        {editable ? <input name={`price-${line.id}`} type="number" min="0" step="0.0001" defaultValue={line.unitPrice == null ? "" : Number(line.unitPrice)} placeholder="Unit price" aria-label={`Unit price of ${line.material}`} className={inputClass} />
+          : manager && <span className="text-right">{moneyText(line.unitPrice, currency)}</span>}
+      </div>)}</div>
+      {editable && <>
+        <Field label="Purchase tax"><input name="tax" type="number" min="0" step="0.01" defaultValue={Number(detail.data.taxAmount)} className={inputClass} /></Field>
+        <Field label="Discount"><input name="discount" type="number" min="0" step="0.01" defaultValue={Number(detail.data.discountAmount)} className={inputClass} /></Field>
+        <DialogFooter busy={busy} onCancel={onClose}><button className={buttonClass} disabled={busy}>Save prices</button></DialogFooter>
+      </>}
+    </form>}
+  </Modal>;
 }
 
-const alertLabels = { out_of_stock: "Out of stock", low_stock: "Low stock", expiring: "Expiring", expired: "Expired",
-  price_rise: "Price rise", usage_spike: "Usage spike", waste_summary: "Waste summary" };
+export function SupplierDialog({ supplier, taxLabel, onClose }: Close & { supplier?: Supplier; taxLabel: string }) {
+  const { busy, problem, save } = useInventoryTools();
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (await save(supplier ? `suppliers/${supplier.id}` : "suppliers", supplier ? "patch" : "post", Object.fromEntries(new FormData(event.currentTarget)), "Supplier saved.")) onClose();
+  }
+  return <Modal title={supplier ? "Edit supplier" : "Add supplier"} busy={busy} problem={problem} onClose={onClose}>
+    <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <Field label="Supplier name" wide><input name="name" required maxLength={160} defaultValue={supplier?.name} className={inputClass} /></Field>
+      <Field label="Contact person"><input name="contactPerson" maxLength={160} defaultValue={supplier?.contactPerson} className={inputClass} /></Field>
+      <Field label="Phone"><input name="phone" type="tel" maxLength={80} defaultValue={supplier?.phone} className={inputClass} /></Field>
+      <Field label="Email"><input name="email" type="email" defaultValue={supplier?.email} className={inputClass} /></Field>
+      <Field label={taxLabel}><input name="taxNumber" maxLength={120} defaultValue={supplier?.taxNumber} className={inputClass} /></Field>
+      <Field label="Address" wide><textarea name="address" maxLength={1000} defaultValue={supplier?.address} className={areaClass} /></Field>
+      <Field label="Notes" wide><textarea name="notes" maxLength={2000} defaultValue={supplier?.notes} className={areaClass} /></Field>
+      <DialogFooter busy={busy} onCancel={onClose}><button className={buttonClass} disabled={busy}>Save supplier</button></DialogFooter>
+    </form>
+  </Modal>;
+}
 
-export function SettingsForm({ settings, busy, save, editCategory }: {
-  settings: Settings; busy: boolean; save: Save; editCategory: (item?: Category) => void;
-}) {
-  const [emails, setEmails] = useState(settings.alertEmails);
-  const [email, setEmail] = useState("");
-  const emailInput = useRef<HTMLInputElement>(null);
-  return <form className="inventory-form" onSubmit={(event) => {
+/** Record a dish that was cooked but is not on a paid bill. */
+export function DishDialog({ onClose }: Close) {
+  const { scope, manager, busy, problem, save } = useInventoryTools();
+  const requestId = useRef(crypto.randomUUID());
+  const [itemId, setItem] = useState("");
+  const [kind, setKind] = useState("staff_meal");
+  const items = useQuery({ queryKey: [...inventoryKey(scope), "dish-use"], queryFn: ({ signal }) => getInventory<ItemLink[]>(scope, "dish-use", signal) });
+  const chosen = items.data?.find((entry) => String(entry.id) === itemId);
+  const kinds = [["staff_meal", "Staff meal"], ["dropped", "Dropped or wrong dish"], ["refire", "Cooked again (refire)"], ...(manager ? [["comp", "Given free to a guest"]] : [])];
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    save({ enabled: data.has("enabled"), expirySoonDays: Number(data.get("soon")), expiryWatchDays: Number(data.get("watch")),
-      lowStockMode: value(data, "mode"), digestTime: value(data, "digest"), alertTypes: data.getAll("alerts"), alertEmails: emails });
-  }}>
-    <section className="inventory-panel"><h2>Inventory access</h2>
-      <label className="inventory-check"><input name="enabled" type="checkbox" defaultChecked={settings.enabled} />Inventory enabled for this restaurant</label>
-      <p className="inventory-muted">Disabling Inventory hides it from managers and chefs. Stock history is kept.</p>
-    </section>
-    <section className="inventory-panel"><h2>Stock alerts</h2>
-      <div className="inventory-fields">
-        <label>Use soon window (days)<input type="number" min="1" max="30" name="soon" defaultValue={settings.expirySoonDays} className={inventoryField} required /></label>
-        <label>Watch window (days)<input type="number" min="8" max="90" name="watch" defaultValue={settings.expiryWatchDays} className={inventoryField} required /></label>
-        <label>Low stock calculation<select aria-label="Low stock calculation" name="mode" className={inventoryField} defaultValue={settings.lowStockMode}><option value="minimum">Set minimum level</option><option value="average_usage">Average daily use</option></select></label>
-        <label>Daily digest time<input type="time" name="digest" defaultValue={settings.digestTime} className={inventoryField} required /></label>
-      </div>
-      <div className="inventory-actions">{Object.entries(alertLabels).map(([key, label]) => <label className="inventory-check" key={key}>
-        <input type="checkbox" name="alerts" value={key} defaultChecked={settings.alertTypes.includes(key)} />{label}
-      </label>)}</div>
-      <label>Alert recipient email<input type="email" ref={emailInput} className={inventoryField} value={email} onChange={(event) => setEmail(event.target.value)} /></label>
-      <div className="inventory-actions"><button type="button" className="inventory-button" onClick={() => {
-        if (emailInput.current?.reportValidity() && email.trim() && emails.length < 20) { setEmails([...new Set([...emails, email.trim()])]); setEmail(""); }
-      }}>Add email</button><span className="inventory-muted">Email not connected</span></div>
-      {emails.map((entry) => <div className="inventory-actions" key={entry}>{entry}<button type="button" className="inventory-button" onClick={() => setEmails(emails.filter((address) => address !== entry))}>Remove</button></div>)}
-    </section>
-    <section className="inventory-panel"><h2>Categories</h2><button type="button" className="inventory-button" onClick={() => editCategory()}>Add category</button>
-      {settings.categories.map((entry) => <div className="inventory-actions" key={entry.id}>{entry.name}<button type="button" className="inventory-button" onClick={() => editCategory(entry)}>Rename</button></div>)}
-    </section>
-    <button className={inventoryPrimary} disabled={busy}>Save settings</button>
-  </form>;
+    if (await save("dish-use", "post", {
+      requestId: requestId.current, itemId: Number(itemId), quantity: Number(text(data, "quantity")), kind, reason: text(data, "reason"), note: text(data, "note"),
+      ...(chosen?.requiresMeasure ? { selectedOptions: { serve: text(data, "serve") } } : {}),
+    }, "Dish recorded and stock updated.")) onClose();
+  }
+  return <Modal title="Record a dish" busy={busy} problem={problem} onClose={onClose}>
+    <p className="text-sm text-slate-600">Use this for a dish that was cooked but not paid for. Its full recipe is taken from stock.</p>
+    {items.isError && <Notice retry={() => void items.refetch()}>{errorText(items.error)}</Notice>}
+    <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <Field label="Dish" wide><select required value={itemId} onChange={(event) => setItem(event.target.value)} className={inputClass}>
+        <option value="">{items.isPending ? "Loading dishes…" : "Choose dish"}</option>{items.data?.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></Field>
+      <Field label="How many"><input name="quantity" type="number" min="1" max="100" required defaultValue={1} className={inputClass} /></Field>
+      {chosen?.requiresMeasure && <Field label="Measure"><select name="serve" className={inputClass}><option value="single">Single</option><option value="double">Double</option></select></Field>}
+      <Field label="What happened"><select value={kind} onChange={(event) => setKind(event.target.value)} className={inputClass}>{kinds.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></Field>
+      <Field label={kind === "dropped" ? "Reason" : "Reason (optional)"} wide><input name="reason" required={kind === "dropped"} maxLength={100} className={inputClass} /></Field>
+      <Field label="Note" wide><input name="note" maxLength={2000} className={inputClass} /></Field>
+      <DialogFooter busy={busy} onCancel={onClose}><button className={buttonClass} disabled={busy || !itemId}>Save</button></DialogFooter>
+    </form>
+  </Modal>;
 }
 
-export function BatchTable({ batches, manager, currency }: { batches: { id: string; material: string; batchNumber: string; quantityReceived: string; quantityRemaining: string;
-  unit: string; purchaseDate: string; expiryDate: string | null; status: string; useFirst: boolean; valueAtRisk?: string }[]; manager: boolean; currency?: string }) {
-  if (!batches.length) return <p className="inventory-empty">No active batches to show.</p>;
-  return <div className="inventory-table-wrap"><table><thead><tr>
-    {["Material", "Batch", "Received", "Remaining", "Purchase date", "Expiry date", "Status", ...(manager ? ["Value at risk"] : [])].map((title) => <th key={title}>{title}</th>)}
-  </tr></thead><tbody>{batches.map((batch) => <tr key={batch.id}>
-    <td>{batch.material}</td><td>{batch.batchNumber}</td><td>{Number(batch.quantityReceived)} {batch.unit}</td><td>{Number(batch.quantityRemaining)} {batch.unit}</td>
-    <td>{dateText(batch.purchaseDate)}</td><td>{dateText(batch.expiryDate)}</td><td>{batch.status}{batch.useFirst && batch.status !== "Used up" && <small>Use this batch first</small>}</td>
-    {manager && <td>{moneyText(batch.valueAtRisk, currency)}</td>}
-  </tr>)}</tbody></table></div>;
+/** Turn raw materials into a prepared one, such as a sauce or dough. */
+export function PrepDialog({ onClose }: Close) {
+  const { scope, manager, busy, problem, save } = useInventoryTools();
+  const [recipeId, setRecipe] = useState("");
+  const recipes = useQuery({ queryKey: [...inventoryKey(scope), "prep"], queryFn: ({ signal }) => getInventory<PrepRecipe[]>(scope, "prep", signal) });
+  const chosen = recipes.data?.find((entry) => entry.id === recipeId);
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    if (await save("prep", "post", { recipeId, quantity: text(data, "quantity"), note: text(data, "note") }, "Batch recorded and stock updated.")) onClose();
+  }
+  return <Modal title="Make a prep batch" busy={busy} problem={problem} onClose={onClose}>
+    <p className="text-sm text-slate-600">This takes the raw materials out of stock and adds the prepared material.</p>
+    {recipes.isError && <Notice retry={() => void recipes.refetch()}>{errorText(recipes.error)}</Notice>}
+    {recipes.data && !recipes.data.length ? <Muted>There are no prep recipes yet. {manager ? "Add" : "Ask a manager to add"} a recipe in Recipes and choose the material it makes.</Muted> :
+      <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+        <Field label="Prep recipe" wide><select required value={recipeId} onChange={(event) => setRecipe(event.target.value)} className={inputClass}>
+          <option value="">Choose recipe</option>{recipes.data?.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></Field>
+        {chosen && <Field label={`Amount made (${chosen.unit})`} hint={`Makes ${chosen.material}. One recipe batch is ${quantityText(chosen.outputQuantity)} ${chosen.unit}.`} wide>
+          <input key={chosen.id} name="quantity" type="number" min="0.001" step="0.001" required defaultValue={Number(chosen.outputQuantity)} className={inputClass} /></Field>}
+        <Field label="Note" wide><input name="note" maxLength={2000} className={inputClass} /></Field>
+        <DialogFooter busy={busy} onCancel={onClose}><button className={buttonClass} disabled={busy || !chosen}>Save batch</button></DialogFooter>
+      </form>}
+  </Modal>;
+}
+
+export function CategoryDialog({ category, onClose }: Close & { category?: Category }) {
+  const { busy, problem, save } = useInventoryTools();
+  return <Modal title={category ? "Rename category" : "Add category"} busy={busy} problem={problem} onClose={onClose}>
+    <form className="grid gap-4 sm:grid-cols-2" onSubmit={async (event) => {
+      event.preventDefault();
+      const name = text(new FormData(event.currentTarget), "name");
+      if (await save(category ? `categories/${category.id}` : "categories", category ? "patch" : "post", { name }, category ? "Category updated." : "Category added.")) onClose();
+    }}>
+      <Field label="Category name" wide><input name="name" required autoFocus maxLength={80} defaultValue={category?.name} className={inputClass} /></Field>
+      <DialogFooter busy={busy} onCancel={onClose}><button className={buttonClass} disabled={busy}>Save category</button></DialogFooter>
+    </form>
+  </Modal>;
 }

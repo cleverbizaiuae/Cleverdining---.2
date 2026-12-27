@@ -6,6 +6,7 @@ import { Toaster } from "react-hot-toast";
 import {
     LayoutDashboard,
     Users,
+    Boxes,
     ContactRound,
     Building2,
     Link2,
@@ -66,6 +67,7 @@ const SuperAdminLayout = () => {
         { label: "Management", path: "/superadmin/management", icon: <Users size={20} /> },
         { label: "Packages", path: "/superadmin/packages", icon: <Building2 size={20} /> },
         { label: "Licences", path: "/superadmin/licences", icon: <ContactRound size={20} /> },
+        { label: "Inventory health", path: "/superadmin/inventory-health", icon: <Boxes size={20} /> },
         { label: "Settings", path: "/superadmin/settings", icon: <LayoutDashboard size={20} /> },
         { label: "Multi Location", path: "/superadmin/multi-location", icon: <Building2 size={20} /> },
         { label: "Integrations", path: "/superadmin/integrations", icon: <Link2 size={20} /> },

@@ -174,7 +174,7 @@ function App() {
         <Route path="management" element={<ScreenSuperAdminManagement />} />
         <Route path="crm" element={<ScreenSuperAdminCrm />} />
         <Route path="multi-location" element={<Administration section="groups" />} />
-        {(["packages","licences","settings"] as const).map(section=><Route key={section} path={section} element={<Administration key={section} section={section}/>}/>)}
+        {(["packages","licences","inventory-health","settings"] as const).map(section=><Route key={section} path={section} element={<Administration key={section} section={section}/>}/>)}
         <Route path="integrations" element={<ScreenSuperAdminIntegrations />} />
         <Route path="register-restaurant" element={<ScreenAdminRegister />} />
       </Route>
@@ -203,12 +203,11 @@ function App() {
       <Route path="/ts/staffadmindashboard/orders" element={<ProtectedRoute allowedRoles={["staff"]}><Suspense fallback={<PageLoader />}><TableServiceWorkspace ordersOnly /></Suspense></ProtectedRoute>} />
       <Route path={`${MANAGER_DASHBOARD_PATHS.ts}/floor`} element={<ProtectedRoute allowedRoles={["manager", "owner"]}><Suspense fallback={<PageLoader />}><TableServiceWorkspace /></Suspense></ProtectedRoute>} />
       <Route path={`${MANAGER_DASHBOARD_PATHS.ts}/orders`} element={<ProtectedRoute allowedRoles={["manager", "owner"]}><Suspense fallback={<PageLoader />}><TableServiceWorkspace ordersOnly /></Suspense></ProtectedRoute>} />
-      {(["ts", "qr"] as const).flatMap((portal) => (["manager", "chef"] as const).map((role) => {
-        const allowed = role === "manager" ? ["owner", "manager"] : ["chef"];
-        const base = `/${portal}/${role}admindashboard`;
+      {(["ts", "qr"] as const).flatMap((portal) => ([["chef", "chef"], ["station", "bartender"]] as const).flatMap(([area, role]) => {
+        const base = `/${portal}/${area}admindashboard`;
         return [
-          <Route key={`${base}/inventory`} path={`${base}/inventory`} element={<ProtectedRoute allowedRoles={allowed}><Suspense fallback={<PageLoader />}><InventoryWorkspace portal={portal} /></Suspense></ProtectedRoute>} />,
-          <Route key={`${base}/recipes`} path={`${base}/recipes`} element={<ProtectedRoute allowedRoles={allowed}><Suspense fallback={<PageLoader />}><RecipesWorkspace portal={portal} /></Suspense></ProtectedRoute>} />,
+          <Route key={`${base}/inventory`} path={`${base}/inventory`} element={<ProtectedRoute allowedRoles={[role]}><Suspense fallback={<PageLoader />}><InventoryWorkspace portal={portal} /></Suspense></ProtectedRoute>} />,
+          <Route key={`${base}/recipes`} path={`${base}/recipes`} element={<ProtectedRoute allowedRoles={[role]}><Suspense fallback={<PageLoader />}><RecipesWorkspace portal={portal} /></Suspense></ProtectedRoute>} />,
         ];
       }))}
       <Route path="/qr/chefadmindashboard/orders" element={<ProtectedRoute allowedRoles={["chef"]}><Suspense fallback={<PageLoader />}><TableServiceKds qr /></Suspense></ProtectedRoute>} />
@@ -275,6 +274,10 @@ function App() {
           <Route path="branding" element={<ScreenMultiLocationBranding />} />
           <Route path="crm" element={<ScreenRestaurantCrm />} />
           <Route path="leads" element={<ScreenRestaurantLeads />} />
+          {(["ts", "qr"] as const).filter((portal) => basePath === MANAGER_DASHBOARD_PATHS[portal]).flatMap((portal) => [
+            <Route key="inventory" path="inventory" element={<InventoryWorkspace portal={portal} />} />,
+            <Route key="recipes" path="recipes" element={<RecipesWorkspace portal={portal} />} />,
+          ])}
         </Route>
       ))}
 

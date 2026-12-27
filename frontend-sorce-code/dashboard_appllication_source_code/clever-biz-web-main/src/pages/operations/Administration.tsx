@@ -27,6 +27,7 @@ type Package = {
   name: string;
   description: string;
   prices: Record<string, Record<string, string>>;
+  includes_inventory: boolean;
 };
 type Group = {
   id: number;
@@ -45,6 +46,8 @@ type Admin = {
     created_at: string;
     actor__email: string;
     restaurant__resturent_name: string;
+    before: Record<string, unknown>;
+    after: Record<string, unknown>;
   }[];
 };
 
@@ -71,13 +74,6 @@ function PackageEditor({ item }: { item: Package }) {
       }}
     >
       <h2 className={heading}>{item.key}</h2>
-      <p className="text-sm text-slate-600">
-        QR ordering, Table Service, kitchen, cashier, menu, tables, staff,
-        attendance, CRM and basic reports
-        {item.key === "Growth" &&
-          ", plus inventory, recipes and automatic stock deduction"}
-        .
-      </p>
       <label className="block">
         Display name
         <input
@@ -135,6 +131,188 @@ function PackageEditor({ item }: { item: Package }) {
   );
 }
 
+const coreFeatures = [
+  "QR ordering",
+  "Table Service",
+  "Kitchen and bar screens",
+  "Cashier",
+  "Menu and tables",
+  "Staff and attendance",
+  "CRM",
+  "Basic reports",
+];
+
+function FeatureMatrix({ packages }: { packages: Package[] }) {
+  const included = (value: boolean) => (value ? "Included" : "Not included");
+  return (
+    <section className={card}>
+      <h2 className={heading}>What each plan includes</h2>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[420px] text-left text-sm">
+          <thead>
+            <tr>
+              <th className="py-2 pr-4">Feature</th>
+              {packages.map((p) => (
+                <th className="py-2 pr-4" key={p.key}>
+                  {p.name}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {coreFeatures.map((name) => (
+              <tr className="border-t border-slate-100" key={name}>
+                <td className="py-2 pr-4">{name}</td>
+                {packages.map((p) => (
+                  <td className="py-2 pr-4" key={p.key}>
+                    {included(true)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+            <tr className="border-t border-slate-100 font-semibold">
+              <td className="py-2 pr-4">Inventory and Recipes</td>
+              {packages.map((p) => (
+                <td
+                  className={`py-2 pr-4 ${p.includes_inventory ? "text-emerald-700" : "text-slate-500"}`}
+                  key={p.key}
+                >
+                  {included(p.includes_inventory)}
+                </td>
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
+
+const trackingLabels = {
+  not_started: "Stock tracking not started",
+  active: "Stock tracking running",
+  paused: "Stock tracking paused",
+};
+
+type Health = {
+  id: number;
+  name: string;
+  active: boolean;
+  status: keyof typeof trackingLabels;
+  startedAt: string | null;
+  pausedAt: string | null;
+  materials: number;
+  lastFullCount: string | null;
+  coverage: number | null;
+  soldWithoutRecipe: number;
+  negative: string[];
+  unreliable: number;
+  lastCheck: { at: string; mismatches: unknown[]; recovered: number } | null;
+};
+
+function InventoryHealth() {
+  const query = useQuery({
+    queryKey: ["operations", "inventory-health"],
+    queryFn: async () =>
+      (await axios.get<Health[]>(base + "inventory-health/")).data,
+  });
+  const day = (value: string | null) =>
+    value ? new Date(value).toLocaleDateString() : "Never";
+  if (query.isError) return <p role="alert">{errorText(query.error)}</p>;
+  if (!query.data) return <p role="status">Loading inventory health…</p>;
+  const headings = [
+    "Restaurant",
+    "Tracking",
+    "Last full count",
+    "Recipe coverage",
+    "Sold without recipe this week",
+    "Negative stock",
+    "Unreliable materials",
+    "Last nightly check",
+  ];
+  return (
+    <section className={card}>
+      <h2 className={heading}>Inventory health</h2>
+      <p className="text-sm text-slate-600">
+        Restaurants whose plan includes Inventory and Recipes. Coverage below
+        95%, negative stock or a failed check means the restaurant's numbers
+        need attention.
+      </p>
+      {!query.data.length && <p>No restaurant has this plan yet.</p>}
+      {query.data.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[980px] text-left text-sm [overflow-wrap:normal]">
+            <thead>
+              <tr>
+                {headings.map((title) => (
+                  <th className="py-2 pr-4 align-bottom" key={title}>
+                    {title}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {query.data.map((row) => (
+                <tr className="border-t border-slate-100 align-top" key={row.id}>
+                  <td className="py-3 pr-4 font-semibold">{row.name}</td>
+                  <td className="py-3 pr-4">
+                    {row.active ? trackingLabels[row.status] : "Switched off"}
+                    <span className="block text-slate-500">
+                      {row.pausedAt
+                        ? `Since ${day(row.pausedAt)}`
+                        : row.startedAt && `Since ${day(row.startedAt)}`}
+                    </span>
+                  </td>
+                  <td className="py-3 pr-4">{day(row.lastFullCount)}</td>
+                  <td
+                    className={`py-3 pr-4 ${row.coverage !== null && row.coverage < 95 ? "font-semibold text-amber-700" : ""}`}
+                  >
+                    {row.coverage === null ? "No sales" : `${row.coverage}%`}
+                  </td>
+                  <td className="py-3 pr-4">{row.soldWithoutRecipe}</td>
+                  <td
+                    className={`py-3 pr-4 ${row.negative.length ? "font-semibold text-red-700" : ""}`}
+                  >
+                    {row.negative.join(", ") || "None"}
+                  </td>
+                  <td className="py-3 pr-4">{row.unreliable}</td>
+                  <td className="py-3 pr-4">
+                    {!row.lastCheck
+                      ? "Not run yet"
+                      : row.lastCheck.mismatches.length
+                        ? `${row.lastCheck.mismatches.length} differences`
+                        : "Matches"}
+                    {row.lastCheck && (
+                      <span className="block text-slate-500">
+                        {new Date(row.lastCheck.at).toLocaleString()}
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Show only what changed between the two records of an audit entry. */
+function changes(before: Record<string, unknown>, after: Record<string, unknown>) {
+  const show = (value: unknown) =>
+    value === true ? "on" : value === false ? "off" : value === null || value === "" ? "none" : String(value).replace(/_/g, " ");
+  return Object.keys(after ?? {})
+    .filter((key) => key in (before ?? {}) && JSON.stringify(before?.[key]) !== JSON.stringify(after[key]))
+    .map((key) => {
+      const label = key.replace(/_id$/, "").replace(/_/g, " ");
+      return typeof after[key] === "object" && after[key] !== null
+        ? `${label} updated`
+        : `${label}: ${show(before?.[key])} to ${show(after[key])}`;
+    })
+    .join(" · ");
+}
+
 function LicenceEditor({
   row,
   packages,
@@ -146,6 +324,10 @@ function LicenceEditor({
   const [plan, setPlan] = useState(row.package);
   const [frequency, setFrequency] = useState(row.frequency);
   const [amount, setAmount] = useState(row.amount);
+  const includes = Boolean(
+    packages.find((p) => p.key === plan)?.includes_inventory,
+  );
+  const [inventory, setInventory] = useState(row.inventory);
   const prices = packages.find((p) => p.key === plan)?.prices[row.region];
   const projected =
     prices &&
@@ -172,8 +354,7 @@ function LicenceEditor({
               ...v,
               due: v.due || null,
               end: v.end || null,
-              inventory: !!v.inventory,
-              recipes: !!v.recipes,
+              inventory,
             },
           });
         }}
@@ -186,7 +367,19 @@ function LicenceEditor({
               className={field}
               name="package"
               value={plan}
-              onChange={(e) => setPlan(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setPlan(next);
+                // The module is on by default when a plan brings it in.
+                setInventory(
+                  next === row.package && row.includesInventory
+                    ? row.inventory
+                    : Boolean(
+                        packages.find((p) => p.key === next)
+                          ?.includes_inventory,
+                      ),
+                );
+              }}
             >
               {packages.map((p) => (
                 <option key={p.key} value={p.key}>
@@ -292,27 +485,38 @@ function LicenceEditor({
             </div>
           )}
         </div>
-        <div className="flex flex-wrap gap-4">
-          <label>
+        <fieldset className="border-t border-slate-200 pt-3">
+          <legend className="pr-3 font-semibold">Modules</legend>
+          <label
+            className={`flex items-center justify-between gap-4 ${includes ? "" : "text-slate-500"}`}
+          >
+            <span>
+              Inventory and Recipes
+              <span className="block text-sm text-slate-500">
+                {!includes
+                  ? "Not in this plan"
+                  : row.includesInventory && row.inventory
+                    ? trackingLabels[row.tracking] +
+                      (row.trackingStartedAt
+                        ? ` since ${new Date(row.trackingStartedAt).toLocaleDateString()}`
+                        : "")
+                    : "Records are kept while this is off"}
+              </span>
+            </span>
             <input
-              name="inventory"
               type="checkbox"
-              defaultChecked={row.inventory}
-            />{" "}
-            Inventory
+              role="switch"
+              className="h-5 w-5 accent-blue-600"
+              checked={includes && inventory}
+              disabled={!includes}
+              onChange={(e) => setInventory(e.target.checked)}
+            />
           </label>
-          <label>
-            <input
-              name="recipes"
-              type="checkbox"
-              defaultChecked={row.recipes}
-            />{" "}
-            Recipes
-          </label>
-        </div>
+        </fieldset>
         <p className="text-sm text-slate-600">
-          Both sections require Growth. Expiry is informational. Saving these
-          terms does not collect a payment.
+          Inventory and Recipes also stop when the licence expires. Stock
+          records are never deleted. Saving these terms does not collect a
+          payment.
         </p>
         <button disabled={busy} className={primary}>
           Save licence
@@ -365,7 +569,12 @@ function GroupEditor({ row }: { row: Group }) {
 export default function Administration({
   section,
 }: {
-  section: "packages" | "licences" | "groups" | "settings";
+  section:
+    | "packages"
+    | "licences"
+    | "inventory-health"
+    | "groups"
+    | "settings";
 }) {
   const { save, busy, message } = useWrite();
   const [filter, setFilter] = useState("");
@@ -387,8 +596,15 @@ export default function Administration({
   );
   return (
     <div className="mx-auto max-w-6xl space-y-4">
-      {section === "packages" &&
-        data.packages.map((p) => <PackageEditor item={p} key={p.key} />)}
+      {section === "packages" && (
+        <>
+          <FeatureMatrix packages={data.packages} />
+          {data.packages.map((p) => (
+            <PackageEditor item={p} key={p.key} />
+          ))}
+        </>
+      )}
+      {section === "inventory-health" && <InventoryHealth />}
       {(section === "licences" || section === "groups") && (
         <div className={grid}>
           <label>
@@ -502,6 +718,9 @@ export default function Administration({
             <p className="border-t border-slate-100 pt-3" key={i}>
               {e.action} · {e.restaurant__resturent_name} {e.actor__email} ·{" "}
               {new Date(e.created_at).toLocaleString()}
+              <span className="block text-sm text-slate-500">
+                {changes(e.before, e.after)}
+              </span>
             </p>
           ))}
         </section>

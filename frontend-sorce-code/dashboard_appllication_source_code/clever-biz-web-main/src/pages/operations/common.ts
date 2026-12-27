@@ -28,8 +28,10 @@ export type Licence = {
   frequency: string;
   due: string | null;
   overdue: boolean;
+  includesInventory: boolean;
   inventory: boolean;
-  recipes: boolean;
+  tracking: "not_started" | "active" | "paused";
+  trackingStartedAt: string | null;
 };
 
 export function values(event: FormEvent<HTMLFormElement>) {

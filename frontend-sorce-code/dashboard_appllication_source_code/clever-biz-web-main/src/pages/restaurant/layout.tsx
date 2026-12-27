@@ -196,16 +196,14 @@ const RestaurantLayout = () => {
 
   const inventoryPortal = getStaffLoginPath().startsWith('/ts/') ? 'ts' : 'qr';
   const inventoryAccess = useInventoryScope(inventoryPortal);
-  const inventory = useInventoryFeature(inventoryAccess.scope, ['owner', 'manager', 'chef'].includes(currentRole));
-  const inventoryUrl = inventoryPath(inventoryPortal, currentRole !== 'chef');
+  const inventory = useInventoryFeature(inventoryAccess.scope, ['owner', 'manager', 'chef', 'bartender'].includes(currentRole));
+  const inventoryUrl = inventoryPath(inventoryPortal, currentRole);
   const filteredItems = MENU_ITEMS.filter(item => item.roles.includes(currentRole)).map(item =>
     item.path === '/orders' && inventoryPortal === 'ts' && (currentRole === 'owner' || currentRole === 'manager')
       ? { ...item, path: `${MANAGER_DASHBOARD_PATHS.ts}/orders` } : item);
-  if (inventory.data?.entitled && inventory.data.enabled) {
-    filteredItems.push({ icon: Boxes, label: 'Inventory', path: inventoryUrl, matchType: 'exact', roles: [] });
-  }
-  if (inventory.data?.entitled && inventory.data.recipesEnabled) {
-    filteredItems.push({ icon: BookOpen, label: 'Recipes', path: inventoryUrl.replace(/inventory$/, 'recipes'), matchType: 'exact', roles: [] });
+  if (inventory.data?.enabled) {
+    filteredItems.push({ icon: Boxes, label: 'Inventory', path: inventoryUrl, matchType: 'exact', roles: [] },
+      { icon: BookOpen, label: 'Recipes', path: inventoryUrl.replace(/inventory$/, 'recipes'), matchType: 'exact', roles: [] });
   }
 
   useEffect(() => {

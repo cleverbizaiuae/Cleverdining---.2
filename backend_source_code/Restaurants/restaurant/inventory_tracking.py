@@ -320,9 +320,9 @@ def accuracy_data(restaurant, materials):
     if cover['percent'] is not None and cover['percent'] < COVERAGE_TARGET:
         warnings.append(f"Only {cover['percent']}% of paid items had a recipe in the last {COVERAGE_DAYS} days.")
     if states.count('unreliable'):
-        warnings.append(f"{states.count('unreliable')} materials have unreliable stock.")
+        warnings.append(f"Materials with unreliable stock: {states.count('unreliable')}.")
     if states.count('needs_count'):
-        warnings.append(f"{states.count('needs_count')} materials are due a count.")
+        warnings.append(f"Materials due a count: {states.count('needs_count')}.")
     return {'coverage': cover, 'target': COVERAGE_TARGET, 'good': states.count('good'), 'needsCount': states.count('needs_count'),
             'unreliable': states.count('unreliable'), 'lastFullCount': min(stamps) if stamps and all(stamps) else None,
             'warnings': warnings}

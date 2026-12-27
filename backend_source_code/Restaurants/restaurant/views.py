@@ -781,6 +781,7 @@ class BusinessDayViewSet(viewsets.ModelViewSet):
             return Response({
                 "error": "Choose whether each unpaid order was served or never cooked before closing the day.",
                 "unpaid_orders": unpaid,
+                "restaurant_id": restaurant.pk,
             }, status=400)
 
         blocking_statuses = ['pending', 'preparing', 'ready', 'served', 'awaiting_cash']

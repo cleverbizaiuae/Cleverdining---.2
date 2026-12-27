@@ -121,13 +121,13 @@ export default function TableServiceKds({ qr = false }: { qr?: boolean }) {
   const { userInfo, userRole, clearUserData } = useRole();
   const portal = qr ? "qr" : "ts";
   const inventoryAccess = useInventoryScope(portal);
-  const inventory = useInventoryFeature(inventoryAccess.scope, userRole === "chef");
-  const canViewRecipes = userRole === "chef" && Boolean(inventory.data?.entitled && inventory.data.recipesEnabled);
+  const inventory = useInventoryFeature(inventoryAccess.scope, userRole === "chef" || userRole === "bartender");
+  const canViewRecipes = Boolean(inventory.data?.enabled);
   const showingRecipes = !qr && canViewRecipes && params.get("view") === "recipes";
   const stockAlerts = useQuery({
     queryKey: ["station-stock-alerts", portal, userInfo?.id, inventoryAccess.scope.restaurantId],
     queryFn: ({ signal }) => getInventory<Alert[]>(inventoryAccess.scope, "alerts", signal),
-    enabled: Boolean(userInfo?.id) && (userRole === "bartender" || Boolean(inventory.data?.entitled && inventory.data.enabled)),
+    enabled: Boolean(userInfo?.id && inventory.data?.enabled),
     retry: false, refetchInterval: 20000,
   });
   const activeAlerts = stockAlerts.isError ? [] : stockAlerts.data ?? [];
@@ -221,15 +221,15 @@ export default function TableServiceKds({ qr = false }: { qr?: boolean }) {
           onClick={() => setLane(status)}>{statusLabels[status]} <span>{tickets.filter((ticket) => ticket.status === status).length}</span></button>)}
       </nav>}
       <div className="service-kds-controls">
-        {inventory.data?.entitled && inventory.data.enabled && <Link className="service-kds-button" to={inventoryPath(portal, false)}>Inventory</Link>}
-        {canViewRecipes && (qr ? <Link className="service-kds-button" to={inventoryPath(portal, false).replace(/inventory$/, "recipes")}>Recipes</Link>
+        {canViewRecipes && <Link className="service-kds-button" to={inventoryPath(portal, userRole)}>Inventory</Link>}
+        {canViewRecipes && (qr ? <Link className="service-kds-button" to={inventoryPath(portal, userRole).replace(/inventory$/, "recipes")}>Recipes</Link>
           : <nav aria-label="Kitchen display views" className="service-kds-views">
             <Link className="service-kds-button" to={{ search: "" }} aria-current={!showingRecipes ? "page" : undefined}>Orders</Link>
             <Link className="service-kds-button" to={{ search: "?view=recipes" }} aria-current={showingRecipes ? "page" : undefined}>Recipes</Link>
           </nav>)}
         {activeAlerts.length > 0 && <details className="service-kds-stock-alerts"><summary className="service-kds-button">Stock alerts ({activeAlerts.length})</summary>
           <ul>{activeAlerts.slice(0, 8).map((alert) => <li key={alert.id}>{alert.title} · {alert.message}
-            {userRole === "chef" && <Link to={`${inventoryPath(portal, false)}?materialId=${alert.materialId}`}>View material</Link>}
+            {alert.materialId && <Link to={`${inventoryPath(portal, userRole)}?materialId=${alert.materialId}`}>View material</Link>}
           </li>)}</ul>
         </details>}
         <button type="button" className="service-kds-button" onClick={() => void sound.toggle()}>
