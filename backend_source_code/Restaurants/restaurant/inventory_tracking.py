@@ -13,7 +13,8 @@ from rest_framework.exceptions import NotFound, ValidationError
 
 from item.models import Item
 from .inventory_access import (
-    Tracking, config_for, day_start, module_active, open_pause, settings_for, sync_tracking, tracked_at, zone_for,
+    Tracking, config_for, day_start, module_active, open_pause, plan_includes, settings_for, sync_tracking, tracked_at,
+    trial_active, zone_for,
 )
 from .inventory_models import (
     InventoryAlertState, InventoryBatch, InventoryCount, InventoryDeduction, InventoryMaterial, InventoryMovement,
@@ -215,7 +216,9 @@ def readiness(restaurant, policy=None):
 
 def tracking_data(restaurant, policy, with_readiness=False):
     pause = open_pause(restaurant) if policy.tracking_status == Tracking.PAUSED else None
-    data = {'status': policy.tracking_status, 'startedAt': policy.tracking_started_at,
+    # Only shown while a trial is what gives the restaurant the module.
+    trial = policy.trial_ends_on if trial_active(restaurant) and not plan_includes(restaurant) else None
+    data = {'trialEndsOn': trial, 'status': policy.tracking_status, 'startedAt': policy.tracking_started_at,
             'pausedAt': pause.paused_at if pause else None, 'pauseReason': pause.reason if pause else ''}
     if with_readiness:
         data['readiness'] = readiness(restaurant, policy) if policy.tracking_status != Tracking.ACTIVE else None

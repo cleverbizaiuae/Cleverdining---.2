@@ -493,6 +493,8 @@ STRIPE_WEBHOOK_SECRET=env('STRIPE_WEBHOOK_SECRET', default='')
 # LLM configuration. The model is used only for the final upsell judgment/copy
 # step; backend rules and response validation remain authoritative.
 OPENAI_API_KEY = env('OPENAI_API_KEY', default=None)
+# AI photos for recipes and materials. They stay off until OPENAI_API_KEY is set.
+OPENAI_IMAGE_MODEL = env('OPENAI_IMAGE_MODEL', default='gpt-image-2.5-flare')
 UPSELL_LLM_ENABLED = env.bool('UPSELL_LLM_ENABLED', default=True)
 UPSELL_LLM_PROVIDER = env('UPSELL_LLM_PROVIDER', default='openrouter').strip().lower()
 OPENROUTER_API_KEY = env('OPENROUTER_API_KEY', default='')

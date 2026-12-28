@@ -143,6 +143,9 @@ class RecipeLibraryView(InventoryView):
                    ]}
             amount = recipe_cost((line.quantity, line.unit, line.material) for line in ingredients) if self.manager and ingredients else None
             if amount is not None:
+                # A cost is only as fresh as the oldest delivery behind it.
+                bought = [line.material.last_purchase_date for line in ingredients if line.material]
+                row['costDate'] = min(filter(None, bought), default=None)
                 if recipe.output_material_id:
                     row['costPerUnit'] = number((amount / recipe.output_quantity).quantize(Decimal('0.0001')))
                 else:

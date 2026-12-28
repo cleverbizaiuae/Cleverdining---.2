@@ -13,7 +13,7 @@ export type Material = {
   stockQuantity: string; minimumQuantity: string; effectiveMinimum: string; reservedQuantity: string;
   status: "normal" | "low_stock" | "out_of_stock" | "negative_stock"; accuracy: Accuracy;
   station: Station; yieldPercent: string; countFrequency: "daily" | "weekly"; lastCountedAt: string | null;
-  lastPurchaseDate: string | null; unitCost?: string | null;
+  lastPurchaseDate: string | null; unitCost?: string | null; countDue: boolean;
   shelfLifeDays: number | null; preferredSupplierId: string | null;
 };
 export type Batch = {
@@ -47,6 +47,8 @@ export type Readiness = {
 };
 export type Tracking = {
   status: "not_started" | "active" | "paused"; startedAt: string | null; pausedAt: string | null; pauseReason: string;
+  /** Set only while a free trial is what gives access. */
+  trialEndsOn?: string | null;
   readiness?: Readiness | null; pauses?: { from: string; to: string | null; reason: string }[];
 };
 export type AccuracySummary = {
@@ -61,13 +63,18 @@ export type UnpaidOrder = {
 export type Overview = {
   restaurant: string; currency?: string; categories: Category[]; materials: Material[]; batches: Batch[];
   recentPurchases: Purchase[]; alerts: Alert[]; summary: Record<string, string | number>; tracking: Tracking;
-  accuracy: AccuracySummary | null; needsRecipe?: NeedsRecipe[]; unpaidOrders?: UnpaidOrder[]; today?: Row | null;
+  accuracy: AccuracySummary | null; needsRecipe?: NeedsRecipe[]; unpaidOrders?: UnpaidOrder[]; today?: StockDay | null;
 };
 export type Settings = {
   enabled: boolean; categories: Category[]; currency: string; taxLabel: string;
   expirySoonDays: number; expiryWatchDays: number; lowStockMode: "minimum" | "average_usage"; digestTime: string;
   alertTypes: string[]; alertEmails: string[]; costMethod: "average" | "last"; varianceThreshold: number;
-  ownCategoryOnly: boolean; hideOutOfStock: boolean;
+  ownCategoryOnly: boolean; hideOutOfStock: boolean; emailStatus: "connected" | "not_connected"; digestSentOn: string | null;
+};
+/** What happened to stock in a period: today so far, or a closed day. */
+export type StockDay = {
+  unitsSold: number; soldWithoutRecipe: number; costOfSales: string; wasteCost: string; writeOffCost: string;
+  counts: number; highVariance: number; varianceCost: string;
 };
 export type MaterialDetail = Material & {
   batches: Batch[]; movements: Row[];
@@ -78,6 +85,12 @@ export type PrepRecipe = { id: string; name: string; outputQuantity: string; uni
 export type Feature = { entitled: boolean; enabled: boolean; currency: string; tracking: Tracking | null };
 export type Scope = { portal: Portal; restaurantId?: number; userId?: number };
 export const inventoryKey = ({ portal, restaurantId, userId }: Scope) => ["inventory", portal, restaurantId, userId] as const;
+export const criticalAlerts = ["negative_stock", "out_of_stock", "expired", "unpaid_orders"];
+/** The page where an alert can be dealt with. */
+export function alertPath(alert: Alert, inventoryUrl: string) {
+  if (alert.menuItemId) return `${inventoryUrl.replace(/inventory$/, "recipes")}?itemId=${alert.menuItemId}`;
+  return alert.materialId ? `${inventoryUrl}?materialId=${alert.materialId}` : inventoryUrl;
+}
 export const units: Unit[] = ["g", "kg", "ml", "l", "pieces"];
 export const reasons = ["Kitchen use", "Staff meal", "Complimentary", "Wastage", "Testing", "Damaged", "Expired", "Transfer out"];
 

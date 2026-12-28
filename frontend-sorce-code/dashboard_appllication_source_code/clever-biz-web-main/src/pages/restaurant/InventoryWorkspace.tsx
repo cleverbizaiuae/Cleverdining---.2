@@ -150,7 +150,7 @@ export default function InventoryWorkspace({ portal }: { portal: Portal }) {
       {dialog?.type === "count" && <CountDialog material={dialog.material} tracking={data?.tracking.status === "active"} onClose={close} />}
       {dialog?.type === "view" && <MaterialDetailDialog material={dialog.material} onClose={close} />}
       {dialog?.type === "material" && <MaterialDialog material={dialog.material} categories={data?.categories ?? []} onClose={close} />}
-      {dialog?.type === "sheet" && <CountSheet title="Count stock" materials={materials} reason="Stock count" onClose={close} />}
+      {dialog?.type === "sheet" && <CountSheet quick title="Count stock" materials={materials} reason="Stock count" onClose={close} />}
       {dialog?.type === "setup-count" && <CountSheet title={data?.tracking.status === "paused" ? "Count every material" : "Opening count"} reason={data?.tracking.status === "paused" ? "Count after a pause" : "Opening count"}
         materials={materials.filter((row) => uncounted.has(row.id))} onClose={close} />}
       {dialog?.type === "purchase" && <PurchaseDialog materials={materials} onClose={close} />}

@@ -1,9 +1,12 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { X, type LucideIcon } from "lucide-react";
-import type { Scope } from "./inventory";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Sparkles, X, type LucideIcon } from "lucide-react";
+import { getInventory, inventoryKey, moneyText, saveInventory, type Scope, type StockDay } from "./inventory";
+import { errorText } from "./tableService";
 import "./inventory.css";
 
 export const inputClass = "h-12 w-full rounded-[6px] border border-slate-300 bg-white px-3 text-sm text-slate-900 outline-none focus:border-[#0055FE] focus:ring-2 focus:ring-[#0055FE]/10";
+export const moneyLabelClass = "mt-1.5 flex h-10 items-center rounded-[6px] border border-slate-300 bg-white focus-within:border-[#0055FE] focus-within:ring-2 focus-within:ring-[#0055FE]/10";
 export const areaClass = inputClass.replace("h-12 ", "") + " min-h-20 py-2";
 const button = "inline-flex min-h-9 items-center justify-center gap-2 rounded-[6px] border px-4 py-[7px] text-sm font-medium transition-colors duration-[180ms] disabled:cursor-not-allowed disabled:opacity-50";
 export const buttonClass = `${button} border-slate-200 bg-[#0055FE] text-white hover:bg-[#0047D1]`;
@@ -130,4 +133,39 @@ export function ToggleRow({ label, hint, name, checked, onChange }: { label: str
     <span className="text-sm font-medium text-slate-800">{label}{hint && <small className="block text-xs font-normal text-slate-500">{hint}</small>}</span>
     <input type="checkbox" role="switch" name={name} checked={checked} onChange={(event) => onChange(event.target.checked)} className="h-5 w-5 shrink-0 accent-blue-600" />
   </label>;
+}
+
+/** Makes a photo with AI. Only shown when the server has an image account connected. */
+export function GeneratePhoto({ scope, kind, describe, onImage, onProblem }: {
+  scope: Scope; kind: "recipe" | "material"; describe: () => { name: string; detail?: string }; onImage: (image: string) => void; onProblem: (problem: string) => void;
+}) {
+  const ready = useQuery({ queryKey: [...inventoryKey(scope), "image-generation"], queryFn: ({ signal }) => getInventory<{ enabled: boolean }>(scope, "image-generation", signal), staleTime: 300000, retry: false });
+  const make = useMutation({
+    mutationFn: (values: { name: string; detail?: string }) => saveInventory<{ image: string }>(scope, "image-generation", "post", { kind, ...values }),
+    onSuccess: (result) => onImage(result.image), onError: (failure) => onProblem(errorText(failure)),
+  });
+  if (!ready.data?.enabled) return null;
+  return <div className="flex flex-wrap items-center gap-3">
+    <button type="button" className={outlineClass} disabled={make.isPending} onClick={() => {
+      const { name, detail } = describe();
+      if (!name.trim()) return onProblem("Enter a name first, then generate the photo.");
+      onProblem("");
+      make.mutate({ name: name.trim(), detail: detail?.slice(0, 300) });
+    }}><Sparkles size={16} />{make.isPending ? "Making the photo…" : "Generate photo"}</button>
+    {make.isPending && <span role="status" className="text-xs text-slate-500">This can take up to a minute.</span>}
+  </div>;
+}
+
+/** Stock results of a day, shown after closing it. */
+export function StockDaySummary({ day, currency }: { day: StockDay; currency?: string }) {
+  const rows = [
+    ["Cost of food and drinks sold", moneyText(day.costOfSales, currency)],
+    ["Waste, staff meals and other use", moneyText(day.wasteCost, currency)],
+    ...(Number(day.writeOffCost) ? [["Served but not paid", moneyText(day.writeOffCost, currency)]] : []),
+    ["Items sold", day.unitsSold], ["Sold without a recipe", day.soldWithoutRecipe],
+    ["Stock counts", day.highVariance ? `${day.counts}, ${day.highVariance} with a high difference` : day.counts],
+    ...(Number(day.varianceCost) ? [["Value of count differences", moneyText(day.varianceCost, currency)]] : []),
+  ];
+  return <dl className="divide-y divide-slate-100 text-sm">{rows.map(([label, value]) =>
+    <div key={label} className="flex items-center justify-between gap-4 py-2.5"><dt className="text-slate-600">{label}</dt><dd className="text-right font-semibold tabular-nums text-slate-900">{value}</dd></div>)}</dl>;
 }

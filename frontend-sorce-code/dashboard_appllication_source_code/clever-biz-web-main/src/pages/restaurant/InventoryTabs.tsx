@@ -287,7 +287,9 @@ function SettingsForm({ settings, onCategory, onItems }: { settings: Settings; o
         <button type="button" className={secondaryClass} disabled={!validEmail || draft.alertEmails.length >= 20} onClick={() => { set("alertEmails", [...new Set([...draft.alertEmails, email.trim()])]); setEmail(""); }}><Plus size={15} />Add email</button></div>
       <div className="mt-2 flex flex-wrap gap-2">{draft.alertEmails.map((entry) => <span key={entry} className="inline-flex items-center gap-2 rounded-full bg-slate-100 px-3 py-1.5 text-xs">{entry}
         <button type="button" aria-label={`Remove ${entry}`} onClick={() => set("alertEmails", draft.alertEmails.filter((address) => address !== entry))}><X size={13} /></button></span>)}</div>
-      <p className="mt-3 text-xs text-slate-500">Alerts show in the app. Email is not connected yet, so no emails are sent.</p>
+      <p className="mt-3 text-xs text-slate-500">{draft.emailStatus === "connected"
+        ? `Alerts show in the app all day. These addresses also get one summary email a day at ${draft.digestTime}, when there is something to report.${draft.digestSentOn ? ` Last checked ${dateText(draft.digestSentOn)}.` : ""}`
+        : "Alerts show in the app. Email is not connected yet, so no emails are sent."}</p>
     </Panel>
     <Panel title="Costs and access">
       <div className="mb-4 max-w-md"><Field label="Material cost" hint="Used for recipe cost, margins and stock value."><select className={inputClass} value={draft.costMethod} onChange={(event) => set("costMethod", event.target.value as Settings["costMethod"])}><option value="average">Average of the stock on hand</option><option value="last">Last purchase price</option></select></Field></div>
