@@ -563,7 +563,7 @@ const ScreenSuperAdminManagement = () => {
             {/* --- Header Row --- */}
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                 <h2 className="text-lg font-semibold text-slate-900">Restaurant Management</h2>
-                <div className="flex gap-3 w-full sm:w-auto">
+                <div className="flex flex-wrap gap-3 w-full sm:w-auto">
                     <select
                         value={regionFilter}
                         onChange={(e) => setRegionFilter(e.target.value as "all" | RegionCode)}

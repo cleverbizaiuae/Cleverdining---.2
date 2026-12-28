@@ -1,6 +1,7 @@
 import { OwnerProvider } from "@/context/ownerContext";
 import { StaffProvider } from "@/context/staffContext";
 import WebSocketProvider from "@/hooks/WebSocketProvider";
+import { MANAGER_DASHBOARD_PATHS } from "@/lib/auth";
 import { Navigate, useLocation } from "react-router";
 import RestaurantLayout from "./layout";
 
@@ -29,6 +30,7 @@ export const canAccessRestaurantPath = (pathname: string, role: RestaurantRole |
   if (!role) return false;
 
   const prefix = [
+    ...Object.values(MANAGER_DASHBOARD_PATHS),
     "/manageradmindashboard",
     "/staffadmindashboard",
     "/chefadmindashboard",
@@ -58,6 +60,10 @@ export const canAccessRestaurantPath = (pathname: string, role: RestaurantRole |
     upsell: ["owner", "manager"],
     branding: ["owner", "manager"],
     leads: ["owner", "manager"],
+    crm: ["owner", "manager"],
+    refunds: ["owner", "manager"],
+    inventory: ["owner", "manager"],
+    recipes: ["owner", "manager"],
   };
   return Boolean(allowedRolesBySegment[segment]?.includes(role));
 };

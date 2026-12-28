@@ -66,6 +66,18 @@ class OperationsTests(TestCase):
         self.assertEqual(self.client.delete(path).status_code, 204)
         self.assertEqual(self.client.delete(url+f'locations/{self.location.pk}/').status_code, 409)
 
+    def test_group_locations_support_every_region(self):
+        url = '/owners/group/'
+        self.admin.put(self.base + f'groups/{self.owner.pk}/', {'name': 'Group', 'enabled': True})
+        for number, (region, currency) in enumerate([('IE', 'EUR'), ('GH', 'GHS')]):
+            data = dict(name=region, address='Main Street', phone=f'12345670{number}', region=region, mode='qr')
+            response = self.client.post(url, data)
+            self.assertEqual(response.status_code, 201, response.data)
+            location = Restaurant.objects.get(pk=response.json()['id'])
+            self.assertEqual((location.region, location.currency), (region, currency))
+            path = f'{url}locations/{location.pk}/'
+            self.assertEqual(self.client.patch(path, dict(data, name=f'{region} renamed')).status_code, 200)
+
     def test_contact_is_validated_and_clearable(self):
         url = self.base+'settings/contact/'
         self.assertEqual(self.admin.put(url, {'whatsappNumber':'invalid'}).status_code, 400)

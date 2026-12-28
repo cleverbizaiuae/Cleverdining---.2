@@ -24,7 +24,7 @@ from restaurant.inventory_access import licence_active, plan_includes, settings_
 from restaurant.inventory_tracking import health
 from restaurant.models import (AdministrationEvent, BrandConfig, LocationGroup, OperationsLicence,
                                OperationsPackage, PlatformContact, Restaurant)
-from restaurant.region_config import resolve_region_defaults
+from restaurant.region_config import SUPPORTED_REGIONS, resolve_region_defaults
 
 
 TRIAL_DAYS = 90
@@ -270,7 +270,7 @@ class LocationInput(serializers.Serializer):
     name = serializers.CharField(source='resturent_name', max_length=120)
     address = serializers.CharField(source='location', max_length=250)
     phone = serializers.RegexField(r'^\+?[0-9]{7,18}$', source='phone_number')
-    region = serializers.ChoiceField(choices=['UAE', 'UK'])
+    region = serializers.ChoiceField(choices=SUPPORTED_REGIONS)
     mode = serializers.ChoiceField(source='ordering_mode', choices=Restaurant.OrderingMode.choices)
 
 

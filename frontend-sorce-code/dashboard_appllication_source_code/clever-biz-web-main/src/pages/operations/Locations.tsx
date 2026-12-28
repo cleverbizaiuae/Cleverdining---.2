@@ -81,8 +81,10 @@ function LocationEditor({ site }: { site?: Site }) {
             defaultValue={site?.region}
             disabled={!!site}
           >
-            <option>UAE</option>
-            <option>UK</option>
+            <option value="UAE">UAE</option>
+            <option value="UK">UK</option>
+            <option value="IE">Ireland</option>
+            <option value="GH">Ghana</option>
           </select>
         </label>
         <label>
