@@ -3,12 +3,18 @@ from unittest.mock import patch
 from django.test import TestCase
 from rest_framework.test import APIClient
 
+from accounts.models import User
+
 from .models import Integration
 
 
 class IntegrationDeletionTests(TestCase):
     def setUp(self):
         self.client = APIClient()
+        self.client.force_authenticate(User.objects.create_superuser(
+            username="integrations-admin", email="integrations-admin@example.com",
+            password="test-password", role="admin",
+        ))
         self.detected = {
             "provider_key": "messaging:test-provider",
             "name": "Test Provider",

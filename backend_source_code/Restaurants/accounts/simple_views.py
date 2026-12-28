@@ -8,6 +8,7 @@ from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework_simplejwt.tokens import RefreshToken
 from .models import User
+from .permissions import IsSuperAdmin
 from .login_utils import find_user_for_login
 from restaurant.models import Restaurant
 from restaurant.region_config import (
@@ -31,6 +32,7 @@ class SimpleLoginView(APIView):
     - Cannot crash or return 500
     """
     permission_classes = [AllowAny]
+    require_super_admin = False
     
     def options(self, request, *args, **kwargs):
         """Handle CORS preflight requests - CORS middleware will add headers"""
@@ -89,6 +91,13 @@ class SimpleLoginView(APIView):
             
             logger.info(f"Password verified for: {email}")
             
+            if self.require_super_admin and not IsSuperAdmin.allows_user(user):
+                logger.warning(f"Super Admin sign-in refused for: {email}")
+                return Response(
+                    {"detail": "This account does not have Super Admin access.", "error": "not_super_admin"},
+                    status=status.HTTP_403_FORBIDDEN
+                )
+
             # Step 5: Generate JWT tokens (simple, no inheritance)
             try:
                 refresh = RefreshToken.for_user(user)
@@ -228,6 +237,11 @@ class SimpleLoginView(APIView):
                 },
                 status=status.HTTP_401_UNAUTHORIZED
             )
+
+
+class SuperAdminLoginView(SimpleLoginView):
+    """Sign-in for the Super Admin dashboard. Other accounts are refused."""
+    require_super_admin = True
 
 
 class SimpleOwnerRegisterView(APIView):

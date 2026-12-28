@@ -11,6 +11,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.access import IsRestaurantManager, IsRestaurantTeam, WORKING_STAFF_ACTIONS, restaurant_ids_for_request
 from accounts.models import ChefStaff
 from device.models import Device
 from message.models import TableMessage
@@ -27,37 +28,8 @@ def _to_decimal(value):
     return Decimal(str(value or "0.00"))
 
 
-def _restaurant_ids_for_request(request):
-    restaurant_id = (
-        request.query_params.get("restaurantId")
-        or request.query_params.get("restaurant_id")
-        or request.data.get("restaurantId")
-        or request.data.get("restaurant_id")
-    )
-    if restaurant_id and str(restaurant_id) != "default":
-        return [restaurant_id]
-
-    user = getattr(request, "user", None)
-    if user and user.is_authenticated:
-        role = getattr(user, "role", "")
-        if role == "owner":
-            ids = list(Restaurant.objects.filter(owner=user).values_list("id", flat=True))
-            if ids:
-                return ids
-        if role in {"manager", "staff", "chef"}:
-            staff = ChefStaff.objects.filter(user=user, action="accepted").first()
-            if staff:
-                return [staff.restaurant_id]
-
-    return list(Restaurant.objects.values_list("id", flat=True))
-
-
 def _order_queryset(request):
-    restaurant_ids = _restaurant_ids_for_request(request)
-    queryset = Order.objects.all()
-    if restaurant_ids:
-        queryset = queryset.filter(restaurant_id__in=restaurant_ids)
-    return queryset
+    return Order.objects.filter(restaurant_id__in=restaurant_ids_for_request(request))
 
 
 def _safe_datetime(value, fallback):
@@ -156,8 +128,7 @@ def _promote_next_queued_assistance(restaurant_id):
 
 
 class DailyStatsAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsRestaurantManager]
 
     def get(self, request):
         today_start = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -169,7 +140,7 @@ class DailyStatsAPIView(APIView):
         revenue = _to_decimal(paid_queryset.aggregate(total=Sum("total_price"))["total"])
         orders_count = active_queryset.count()
         average_order_value = revenue / orders_count if orders_count else Decimal("0.00")
-        active_staff = ChefStaff.objects.filter(restaurant_id__in=_restaurant_ids_for_request(request), action="accepted").count()
+        active_staff = ChefStaff.objects.filter(restaurant_id__in=restaurant_ids_for_request(request), action__in=WORKING_STAFF_ACTIONS).count()
 
         return Response({
             "totalRevenue": float(revenue),
@@ -188,8 +159,7 @@ class DailyStatsAPIView(APIView):
 
 
 class SalesAnalyticsAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsRestaurantManager]
 
     def get(self, request):
         now = timezone.now()
@@ -244,18 +214,19 @@ class SalesAnalyticsAPIView(APIView):
 
 
 class LeadsAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsRestaurantManager]
 
     def get(self, request, identifier="default"):
-        queryset = Lead.objects.select_related("restaurant").order_by("-last_seen")
+        queryset = Lead.objects.select_related("restaurant").filter(
+            restaurant_id__in=restaurant_ids_for_request(request)
+        ).order_by("-last_seen")
         if identifier and identifier != "default":
             queryset = queryset.filter(restaurant_id=identifier)
         return Response({"leads": [_lead_payload(lead) for lead in queryset]})
 
     def patch(self, request, identifier):
         try:
-            lead = Lead.objects.get(pk=identifier)
+            lead = Lead.objects.get(pk=identifier, restaurant_id__in=restaurant_ids_for_request(request))
         except (Lead.DoesNotExist, ValueError):
             return Response({"error": "Lead not found"}, status=status.HTTP_404_NOT_FOUND)
 
@@ -280,17 +251,22 @@ class LeadsAPIView(APIView):
 
 
 class TableMessagesAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    """Guests may send a message; only the restaurant's team may read or change them."""
+
+    def get_authenticators(self):
+        # A stale token on a guest's phone must not stop them calling a waiter.
+        if self.request is not None and self.request.method == "POST":
+            return []
+        return super().get_authenticators()
+
+    def get_permissions(self):
+        return [AllowAny() if self.request.method == "POST" else IsRestaurantTeam()]
 
     def _message_queryset(self, request, identifier=None):
         queryset = TableMessage.objects.select_related("restaurant", "device").order_by("-created_at")
+        queryset = queryset.filter(restaurant_id__in=restaurant_ids_for_request(request))
         if identifier:
-            return queryset.filter(pk=identifier)
-
-        restaurant_ids = _restaurant_ids_for_request(request)
-        if restaurant_ids:
-            queryset = queryset.filter(Q(restaurant_id__in=restaurant_ids) | Q(restaurant__isnull=True))
+            queryset = queryset.filter(pk=identifier)
         return queryset
 
     def get(self, request, identifier=None):
@@ -457,8 +433,7 @@ class TableMessagesAPIView(APIView):
 
 
 class SeedMultiLocationAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsRestaurantManager]
 
     def post(self, request):
         restaurant_count = Restaurant.objects.count()
@@ -471,13 +446,12 @@ class SeedMultiLocationAPIView(APIView):
 
 
 class EnsureLocationMetricsAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsRestaurantManager]
 
     def post(self, request):
-        restaurant_ids = _restaurant_ids_for_request(request)
-        orders = Order.objects.filter(restaurant_id__in=restaurant_ids) if restaurant_ids else Order.objects.all()
-        devices = Device.objects.filter(restaurant_id__in=restaurant_ids) if restaurant_ids else Device.objects.all()
+        restaurant_ids = restaurant_ids_for_request(request)
+        orders = Order.objects.filter(restaurant_id__in=restaurant_ids)
+        devices = Device.objects.filter(restaurant_id__in=restaurant_ids)
         paid_orders = orders.filter(PAID_ORDER_FILTER)
         revenue = _to_decimal(paid_orders.aggregate(total=Sum("total_price"))["total"])
 

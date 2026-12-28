@@ -369,3 +369,5 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ['id', 'email', 'username', 'role']
+        # Roles are granted by owners and Super Admins, never by the account itself.
+        read_only_fields = ['role']

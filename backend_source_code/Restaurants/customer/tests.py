@@ -74,6 +74,7 @@ class TableMessageQueueTests(TestCase):
         self.assertEqual(fourth.status, "queued")
         self.assertEqual(fifth.status, "queued")
 
+        self.client.force_authenticate(self.owner)
         response = self.client.patch(
             f"/api/table-messages/{first.id}",
             {"status": "resolved"},

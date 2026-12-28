@@ -1,6 +1,7 @@
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import status
@@ -8,6 +9,8 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.access import IsRestaurantManager, restaurant_ids_for_request, restaurant_ids_for_user
+from accounts.permissions import IsSuperAdmin
 from order.models import Order
 from restaurant.models import Restaurant
 
@@ -209,22 +212,36 @@ def earn_points(
     )
 
 
+def _visible_customers(user):
+    """Customers who belong to, or have visited, one of the user's restaurants."""
+    if IsSuperAdmin.allows_user(user):
+        return Customer.objects.all()
+    allowed = restaurant_ids_for_user(user)
+    visited = CustomerRestaurantLink.objects.filter(restaurant_id__in=allowed).values("customer_id")
+    return Customer.objects.filter(Q(restaurant_id__in=allowed) | Q(pk__in=visited))
+
+
+def _visible_transactions(user, customer):
+    entries = LoyaltyTransaction.objects.filter(customer=customer).order_by("-created_at")
+    if IsSuperAdmin.allows_user(user):
+        return entries
+    return entries.filter(Q(restaurant_id__in=restaurant_ids_for_user(user)) | Q(restaurant__isnull=True))
+
+
 class CrmCustomerListAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsRestaurantManager]
 
     def get(self, request):
         ensure_customer_intelligence_schema()
         restaurant_id = request.query_params.get("restaurantId") or request.query_params.get("restaurant_id")
-        queryset = Customer.objects.select_related("restaurant").order_by("-created_at")
+        queryset = _visible_customers(request.user).select_related("restaurant").order_by("-created_at")
         if restaurant_id:
             queryset = queryset.filter(restaurant_id=restaurant_id)
         return Response([_customer_payload(customer) for customer in queryset], status=status.HTTP_200_OK)
 
 
 class SuperCrmCustomerListAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsSuperAdmin]
 
     def get(self, request):
         ensure_customer_intelligence_schema()
@@ -245,14 +262,16 @@ class SuperCrmCustomerListAPIView(APIView):
 
 
 class CrmCustomerDetailAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsRestaurantManager]
 
     def get(self, request, customer_id):
         ensure_customer_intelligence_schema()
-        customer = get_object_or_404(Customer.objects.select_related("restaurant"), pk=customer_id)
-        restaurant_links = CustomerRestaurantLink.objects.select_related("restaurant").filter(customer=customer).order_by("-last_visit")
-        loyalty_transactions = LoyaltyTransaction.objects.filter(customer=customer).order_by("-created_at")
+        customer = get_object_or_404(_visible_customers(request.user).select_related("restaurant"), pk=customer_id)
+        allowed = restaurant_ids_for_user(request.user)
+        restaurant_links = CustomerRestaurantLink.objects.select_related("restaurant").filter(
+            customer=customer, restaurant_id__in=allowed
+        ).order_by("-last_visit")
+        loyalty_transactions = _visible_transactions(request.user, customer)
         payload = _customer_payload(customer)
         payload["restaurantLinks"] = [_restaurant_link_payload(link) for link in restaurant_links]
         payload["loyaltyTransactions"] = [_loyalty_transaction_payload(entry) for entry in loyalty_transactions]
@@ -260,7 +279,7 @@ class CrmCustomerDetailAPIView(APIView):
 
     def patch(self, request, customer_id):
         ensure_customer_intelligence_schema()
-        customer = get_object_or_404(Customer, pk=customer_id)
+        customer = get_object_or_404(_visible_customers(request.user), pk=customer_id)
         allowed_fields = {
             "notes": "notes",
             "name": "name",
@@ -311,7 +330,8 @@ class LoyaltyEarnAPIView(APIView):
 
         return Response(
             {
-                "customer": _customer_payload(customer),
+                # Guests call this without signing in, so it must not hand back
+                # the profile behind a phone number.
                 "transaction": _loyalty_transaction_payload(entry),
                 "isNew": is_new,
             },
@@ -320,8 +340,7 @@ class LoyaltyEarnAPIView(APIView):
 
 
 class LoyaltyRedeemAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsRestaurantManager]
 
     def post(self, request):
         ensure_customer_intelligence_schema()
@@ -331,13 +350,16 @@ class LoyaltyRedeemAPIView(APIView):
         if points <= 0:
             return Response({"error": "positive points are required"}, status=status.HTTP_400_BAD_REQUEST)
 
-        customer = Customer.objects.filter(pk=customer_id).first() if customer_id else Customer.objects.filter(phone=phone).first()
+        customers = _visible_customers(request.user)
+        customer = customers.filter(pk=customer_id).first() if customer_id else customers.filter(phone=phone).first()
         if not customer:
             return Response({"error": "customer not found"}, status=status.HTTP_404_NOT_FOUND)
         if customer.loyalty_points < points:
             return Response({"error": "insufficient points"}, status=status.HTTP_400_BAD_REQUEST)
 
         restaurant = _restaurant_from_value(_pick(request.data, "restaurantId", "restaurant_id"))
+        if restaurant and restaurant.pk not in restaurant_ids_for_user(request.user):
+            return Response({"error": "restaurant not found"}, status=status.HTTP_404_NOT_FOUND)
         description = str(_pick(request.data, "description", default=f"Redeemed {points} loyalty points") or "").strip()
         with transaction.atomic():
             customer = Customer.objects.select_for_update().get(pk=customer.pk)
@@ -363,13 +385,12 @@ class LoyaltyRedeemAPIView(APIView):
 
 
 class LoyaltyHistoryAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsRestaurantManager]
 
     def get(self, request, customer_id):
         ensure_customer_intelligence_schema()
-        customer = get_object_or_404(Customer, pk=customer_id)
-        entries = LoyaltyTransaction.objects.filter(customer=customer).order_by("-created_at")
+        customer = get_object_or_404(_visible_customers(request.user), pk=customer_id)
+        entries = _visible_transactions(request.user, customer)
         return Response([_loyalty_transaction_payload(entry) for entry in entries], status=status.HTTP_200_OK)
 
 
@@ -410,12 +431,13 @@ class GameScoreAPIView(APIView):
 
 
 class GameLeaderboardAPIView(APIView):
-    permission_classes = [AllowAny]
-    authentication_classes = []
+    permission_classes = [IsRestaurantManager]
 
     def get(self, request):
         ensure_customer_intelligence_schema()
-        queryset = GameScore.objects.select_related("customer", "restaurant").order_by("-score", "-created_at")
+        queryset = GameScore.objects.filter(
+            restaurant_id__in=restaurant_ids_for_request(request)
+        ).select_related("customer", "restaurant").order_by("-score", "-created_at")
         game_type = request.query_params.get("gameType") or request.query_params.get("game_type")
         if game_type:
             queryset = queryset.filter(game_type=game_type)

@@ -602,10 +602,8 @@ class RestaurantFullDataAPIView(APIView):
                     ],
                     "reservations": [
                         {
-                            "customer_name": r.customer_name,
+                            # Public feed: enough to find a free table, never who booked it.
                             "guest_no": r.guest_no,
-                            "cell_number": r.cell_number,
-                            "email": r.email,
                             "time": r.reservation_time.isoformat(),
                             "status": r.status,
                             "device_id": r.device.id,

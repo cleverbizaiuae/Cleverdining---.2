@@ -85,6 +85,7 @@ class RevenueAndOrderCountRegressionTests(IssueRegressionFixture):
         )
 
     def test_cancelled_orders_are_excluded_and_card_matches_graph_count(self):
+        self.client.force_authenticate(self.owner)
         daily_response = self.client.get(
             "/api/daily-stats/",
             {"restaurantId": self.restaurant.id},

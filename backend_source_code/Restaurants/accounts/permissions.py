@@ -16,7 +16,10 @@ class IsSuperAdmin(BasePermission):
     """
 
     def has_permission(self, request, view):
-        user = request.user
+        return self.allows_user(request.user)
+
+    @staticmethod
+    def allows_user(user):
         return (
             hasattr(user, "is_authenticated")
             and user.is_authenticated

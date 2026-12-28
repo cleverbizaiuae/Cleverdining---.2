@@ -17,7 +17,7 @@ const credentials: Record<
 > = {
   admin: {
     email: process.env.E2E_ADMIN_EMAIL || "admin@cleverbiz.ai",
-    password: process.env.E2E_ADMIN_PASSWORD || "password123",
+    password: process.env.E2E_ADMIN_PASSWORD || "",
   },
   owner: {
     email: process.env.E2E_OWNER_EMAIL || "",
@@ -33,7 +33,7 @@ const credentials: Record<
   },
   superadmin: {
     email: process.env.E2E_SUPERADMIN_EMAIL || "admin@cleverbiz.ai",
-    password: process.env.E2E_SUPERADMIN_PASSWORD || "password123",
+    password: process.env.E2E_SUPERADMIN_PASSWORD || "",
   },
 };
 
@@ -83,23 +83,17 @@ async function loginViaUi(page: Page, creds: Creds, role: AuthRole) {
     await page.waitForLoadState("domcontentloaded").catch(() => {});
 
     if (role === "superadmin") {
-      const pinInput = await firstVisibleOrNull(page, [
-        "input[maxlength='4']",
-        "input[placeholder*='code' i]",
-      ]);
-      if (!pinInput) continue;
-      await pinInput.fill("2468");
-      const verifyBtn = await firstVisibleOrNull(page, [
-        "button:has-text('Verify')",
-        "button[type='submit']",
-      ]);
-      if (verifyBtn) {
-        await verifyBtn.click();
-      } else {
-        await page.keyboard.press("Enter");
+      if (!creds.email || !creds.password) {
+        throw new Error("Set E2E_SUPERADMIN_EMAIL and E2E_SUPERADMIN_PASSWORD");
       }
+      await page.locator("input[type='email']").fill(creds.email);
+      await page.locator("input[type='password']").fill(creds.password);
+      await page.locator("button[type='submit']").click();
+      await page
+        .waitForURL((url) => !url.pathname.endsWith("/login"), { timeout: 15_000 })
+        .catch(() => {});
       await page.waitForLoadState("domcontentloaded").catch(() => {});
-      if (page.url().includes("/superadmin")) {
+      if (page.url().includes("/superadmin") && !page.url().includes("/login")) {
         return;
       }
       continue;

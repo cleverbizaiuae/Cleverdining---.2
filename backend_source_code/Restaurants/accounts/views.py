@@ -33,62 +33,6 @@ logger = logging.getLogger(__name__)
 
 import time
 
-class CreateSuperAdminView(APIView):
-    """
-    Emergency view to create/reset superadmin credentials on production
-    Usage: GET /api/create-admin-fix/
-    """
-    permission_classes = [AllowAny]
-
-    def get(self, request):
-        try:
-            username = 'admin'
-            email = 'admin@cleverbiz.ai'
-            password = 'password123'
-            
-            # Find potentially conflicting users
-            email_user = User.objects.filter(email=email).first()
-            username_user = User.objects.filter(username=username).first()
-            
-            target_user = None
-
-            if email_user:
-                # Prioritize the user that already has the correct email
-                target_user = email_user
-                
-                # If 'admin' username is taken by a DIFFERENT user, rename that user to free up the name
-                if username_user and username_user.id != email_user.id:
-                    old_name = username_user.username
-                    new_name = f"{old_name}_backup_{int(time.time())}"
-                    username_user.username = new_name
-                    username_user.save()
-                    logger.warning(f"Renamed conflicting user {old_name} to {new_name}")
-
-            elif username_user:
-                # No one has the email, but 'admin' username exists. Use that user.
-                target_user = username_user
-            
-            if target_user:
-                target_user.username = username
-                target_user.email = email
-                target_user.set_password(password)
-                target_user.is_superuser = True
-                target_user.is_staff = True
-                target_user.is_active = True
-                target_user.save()
-                return Response({
-                    "message": f"Admin exists (id={target_user.id}). Credentials updated. Conflicting users resolved.",
-                    "credentials": {"email": email, "password": password}
-                })
-            else:
-                User.objects.create_superuser(username=username, email=email, password=password)
-                return Response({
-                    "message": "Successfully created new Super Admin.",
-                    "credentials": {"email": email, "password": password}
-                })
-        except Exception as e:
-            return Response({"error": str(e)}, status=500)
-
 # Create your views here.
 
 class RegisterApiView(CreateAPIView):
@@ -607,6 +551,15 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
 
 
 
+def otp_reset_users():
+    """Accounts that may reset by one-time code.
+
+    A four-digit code can be guessed, so platform admins must use the emailed
+    reset link instead.
+    """
+    return User.objects.filter(is_superuser=False, is_staff=False)
+
+
 class SendOTPView(APIView):
     permission_classes = [AllowAny]
 
@@ -616,7 +569,7 @@ class SendOTPView(APIView):
 
         email = serializer.validated_data['email']
         try:
-            user = User.objects.get(email=email)
+            user = otp_reset_users().get(email=email)
         except User.DoesNotExist:
             return Response({"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -643,7 +596,7 @@ class VerifyOTPView(APIView):
         otp = serializer.validated_data['otp']
 
         try:
-            user = User.objects.get(email=email)
+            user = otp_reset_users().get(email=email)
             otp_obj = PasswordResetOTP.objects.filter(user=user, otp=otp, is_used=False).latest('created_at')
         except (User.DoesNotExist, PasswordResetOTP.DoesNotExist):
             return Response({"detail": "Invalid email or OTP."}, status=status.HTTP_400_BAD_REQUEST)
@@ -664,7 +617,7 @@ class ResetPasswordView(APIView):
         new_password = serializer.validated_data['new_password']
 
         try:
-            user = User.objects.get(email=email)
+            user = otp_reset_users().get(email=email)
         except User.DoesNotExist:
             return Response({"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND)
 
