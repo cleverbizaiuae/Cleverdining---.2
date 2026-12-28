@@ -1102,7 +1102,7 @@ const LayoutDashboard = () => {
           <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xl">
             <p className="text-sm font-bold text-slate-900">Request Queued 🕒</p>
             <p className="mt-0.5 text-xs text-slate-500">
-              Waiter is busy — your request will be sent once they are done attending others.
+              Waiter is busy, your request will be sent once they are done attending others.
             </p>
           </div>,
           { duration: 5000 },
@@ -1123,7 +1123,7 @@ const LayoutDashboard = () => {
           <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-xl">
             <p className="text-sm font-bold text-slate-900">No worries, we've got you! 😊</p>
             <p className="mt-0.5 text-xs text-slate-500">
-              We've already alerted the waiter — please relax, they'll be with you as soon as possible!
+              We've already alerted the waiter, please relax, they'll be with you as soon as possible!
             </p>
           </div>,
           { duration: 5000 },
@@ -1136,6 +1136,14 @@ const LayoutDashboard = () => {
       setIsRequestingAssistance(false);
     }
   };
+
+  useEffect(() => {
+    const request = new URLSearchParams(location.search);
+    if (request.get("call") !== "1") return;
+    setAssistanceOpen(true);
+    request.delete("call");
+    navigate({ pathname: location.pathname, search: request.toString() }, { replace: true });
+  }, [location.pathname, location.search, navigate]);
 
   // Listen for custom event from BottomNav to trigger assistance
   useEffect(() => {
@@ -1157,13 +1165,13 @@ const LayoutDashboard = () => {
       />
       {!isSubRoute && <MenuUpsellPrimer items={filteredItems} />}
       <div
-        className="flex min-h-[100dvh] justify-center overflow-x-hidden bg-slate-100 text-foreground"
+        className="customer-app-viewport flex min-h-[100dvh] justify-center overflow-x-hidden bg-slate-100 text-foreground"
         style={{ ["--primary" as string]: brandPrimaryHsl } as React.CSSProperties}
       >
         <div className="relative flex min-h-[100dvh] w-full max-w-[430px] flex-col bg-background text-foreground shadow-2xl">
 
         {/* Main Content Area */}
-        <div className="relative flex-1 pb-[calc(60px+env(safe-area-inset-bottom))]">
+        <div className="customer-app-scroll relative flex-1 pb-[calc(60px+env(safe-area-inset-bottom))]">
           {!isSubRoute ? (
             <div className="flex flex-col min-h-full">
               <header className="sticky top-0 z-40 border-b border-border/40 bg-background/80 backdrop-blur-md">
@@ -1339,7 +1347,7 @@ const LayoutDashboard = () => {
               </header>
 
               {/* Main Content (Menu Feed) */}
-              <main className="flex flex-1 flex-col gap-4 px-4 py-4">
+              <main className="customer-menu-scroll px-4 py-4 flex flex-col gap-4 flex-1 min-h-0">
                 {!categoriesLoaded || !itemsLoaded ? (
                   <div className="flex flex-col items-center justify-center py-20 text-muted-foreground">
                     <Loader2 className="h-6 w-6 animate-spin text-primary" strokeWidth={1.8} />

@@ -7,11 +7,12 @@ from .serializers import RegisterSerializer,ChefStaffCreateSerializer,ChefStaffD
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
+from django.db import transaction
 from rest_framework import viewsets, permissions
 from rest_framework.exceptions import PermissionDenied, ValidationError, AuthenticationFailed
 from rest_framework import filters
 from rest_framework.decorators import action
-from .permissions import IsOwnerRole, IsOwnerChefOrStaff
+from .permissions import IsOwnerRole, IsOwnerChefOrStaff, IsSuperAdmin
 from .pagination import ChefAndStaffPagination
 from django.core.mail import send_mail
 from asgiref.sync import async_to_sync
@@ -89,6 +90,9 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         token['user'] = {
             'id': user.id,
             'username': getattr(user, 'username', ''),
+            'first_name': getattr(user, 'first_name', ''),
+            'last_name': getattr(user, 'last_name', ''),
+            'display_name': user.get_full_name().strip() or getattr(user, 'username', ''),
             'email': getattr(user, 'email', ''),
             'role': getattr(user, 'role', ''),
             'restaurants_id': first_restaurant_id,
@@ -161,6 +165,9 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             user_data = {
                 'id': user.id,
                 'username': getattr(user, 'username', ''),
+                'first_name': getattr(user, 'first_name', ''),
+                'last_name': getattr(user, 'last_name', ''),
+                'display_name': user.get_full_name().strip() or getattr(user, 'username', ''),
                 'email': getattr(user, 'email', ''),
                 'role': getattr(user, 'role', ''),
                 'restaurants': [],
@@ -205,7 +212,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             elif getattr(user, 'role', None) in ['staff', 'chef']:
                 try:
                     # Find accepted employment
-                    employment = ChefStaff.objects.filter(user=user, action='accepted').first()
+                    employment = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                     if employment and employment.restaurant:
                         restaurant = employment.restaurant
                         user_data['restaurants'] = [{
@@ -368,7 +375,7 @@ class LogoutApiView(APIView):
 
 
 class ChefStaffViewSet(viewsets.ModelViewSet):
-    permission_classes = [permissions.IsAuthenticated, IsOwnerChefOrStaff]
+    permission_classes = [permissions.IsAuthenticated, IsOwnerRole]
     serializer_class = ChefStaffCreateSerializer
     filter_backends = [filters.SearchFilter]
     search_fields = ['user__username']
@@ -380,13 +387,13 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
             role = getattr(user, 'role', None)
             
             if role == 'owner':
-                return ChefStaff.objects.filter(restaurant__owner=user)
-            elif role in ['chef', 'staff', 'manager']:
-                # Allow staff/chef to see members of their own restaurant
-                employment = ChefStaff.objects.filter(user=user, action='accepted').first()
-                if employment:
-                    return ChefStaff.objects.filter(restaurant=employment.restaurant)
-            return ChefStaff.objects.none()
+                team = ChefStaff.objects.filter(restaurant__owner=user)
+            elif role == 'manager':
+                employment = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
+                team = ChefStaff.objects.filter(restaurant=employment.restaurant) if employment else ChefStaff.objects.none()
+            else:
+                return ChefStaff.objects.none()
+            return team.exclude(user__role='bartender', restaurant__has_bar=False)
         except Exception as e:
             print(f"ChefStaffViewSet.get_queryset error: {e}")
             import traceback
@@ -413,6 +420,7 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
                 'results': []
             })
 
+    @transaction.atomic
     def perform_create(self, serializer):
         try:
             user = self.request.user
@@ -425,14 +433,15 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
                 else:
                     from restaurant.models import Restaurant
                     restaurant = Restaurant.objects.filter(owner=user).first()
-            elif role in ['chef', 'staff', 'manager']:
-                employment = ChefStaff.objects.filter(user=user, action='accepted').first()
+            elif role == 'manager':
+                employment = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if employment:
                     restaurant = employment.restaurant
             
             if not restaurant:
                 raise ValidationError("You do not have a valid restaurant association to add members.")
 
+            restaurant = type(restaurant).objects.select_for_update().get(pk=restaurant.pk)
             instance = serializer.save(restaurant=restaurant)
             logger.info(f"ChefStaff member created successfully: user={instance.user.username}, restaurant={instance.restaurant.id}")
             
@@ -458,6 +467,7 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
             logger.error(f"ChefStaffViewSet.perform_create error: {e}")
             raise ValidationError(f"Failed to create member: {str(e)}")
 
+    @transaction.atomic
     def perform_update(self, serializer):
         try:
             instance = self.get_object()
@@ -469,13 +479,19 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
             if role == 'owner' and instance.restaurant.owner == user:
                 can_update = True
             elif role in ['chef', 'staff', 'manager']:
-                employment = ChefStaff.objects.filter(user=user, action='accepted').first()
+                employment = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if employment and employment.restaurant == instance.restaurant:
                     can_update = True
                     
             if not can_update:
                 raise PermissionDenied("You do not have permission to update this record.")
                 
+            restaurant = type(instance.restaurant).objects.select_for_update().get(pk=instance.restaurant_id)
+            instance.refresh_from_db()
+            instance.restaurant = restaurant
+            serializer.instance = instance
+            if instance.user.role == 'bartender' and not restaurant.has_bar:
+                raise PermissionDenied('Bar is disabled for this restaurant.')
             serializer.save()
             logger.info(f"ChefStaff member updated successfully: id={instance.id}")
 
@@ -495,7 +511,7 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
                 )
             except Exception as ws_err:
                 logger.warning(f"WebSocket broadcast failed (chefstaff_updated): {ws_err}")
-        except PermissionDenied:
+        except (PermissionDenied, ValidationError):
             raise
         except Exception as e:
             logger.error(f"ChefStaffViewSet.perform_update error: {e}")

@@ -186,6 +186,31 @@ class ReservationRuleTests(TestCase):
         self.assertEqual(selected_day['walkIns'], 3)
         self.assertEqual(selected_day['reservations'], 1)
 
+    def test_history_dates_and_busiest_hours_use_the_restaurant_timezone(self):
+        self.restaurant.timezone = 'Asia/Dubai'
+        self.restaurant.save(update_fields=['timezone'])
+        local_date = datetime(2026, 3, 10).date()
+        reservation = Reservation.objects.create(
+            customer_name='Early Guest',
+            cell_number='+971500000098',
+            guest_no=2,
+            device=self.table,
+            restaurant=self.restaurant,
+            status='finished',
+            # 01:00 in Dubai is still the previous day in UTC.
+            reservation_time=datetime.combine(local_date, time(1, 0), tzinfo=ZoneInfo('Asia/Dubai')),
+        )
+
+        client = APIClient()
+        client.force_authenticate(self.owner)
+        params = {'start_date': local_date.isoformat(), 'end_date': local_date.isoformat()}
+        records = client.get('/owners/reservations/', params).data['results']
+        self.assertEqual([record['id'] for record in records], [reservation.id])
+
+        summary = client.get('/owners/reservations/summary/', params).data
+        self.assertEqual(summary['total'], 1)
+        self.assertEqual(summary['busiestHours'], [{'hour': 1, 'count': 1}])
+
     @patch('device.management.commands.process_reservations.send_360dialog_text', return_value=True)
     def test_lifecycle_and_reminders_are_idempotent(self, send_text):
         past = timezone.now() - timedelta(hours=3)

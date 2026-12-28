@@ -762,3 +762,44 @@ class PaymentProviderVisibilityTests(TestCase):
             "Online payments are not configured for this restaurant",
         ):
             PaymentService.get_adapter(self.restaurant, provider="stripe")
+
+    def test_card_checkout_never_uses_a_gateway_the_owner_switched_off(self):
+        gateway = PaymentGateway.objects.create(
+            restaurant=self.restaurant, provider="checkout", is_enabled=False, is_active=False,
+            connection_status="connected",
+        )
+        gateway.set_credentials({"public_key": "pk_sbox_checkout", "secret_key": "sk_sbox_checkout"})
+        gateway.save()
+        with self.assertRaises(ValidationError):
+            PaymentService.get_adapter(self.restaurant, provider="card")
+
+        # Enabled, but the owner has selected no gateway at all.
+        PaymentGateway.objects.filter(restaurant=self.restaurant).update(is_active=False)
+        PaymentGateway.objects.filter(pk=gateway.pk).update(is_enabled=True)
+        with self.assertRaises(ValidationError):
+            PaymentService.get_adapter(self.restaurant, provider="card")
+
+    def test_implicit_card_checkout_skips_unconfigured_default_gateway(self):
+        PaymentGateway.objects.create(
+            restaurant=self.restaurant,
+            provider="stripe",
+            is_enabled=True,
+            is_active=True,
+            connection_status="not_configured",
+        )
+        checkout = PaymentGateway.objects.create(
+            restaurant=self.restaurant,
+            provider="checkout",
+            is_enabled=True,
+            is_active=False,
+            connection_status="connected",
+        )
+        checkout.set_credentials({
+            "public_key": "pk_sbox_checkout",
+            "secret_key": "sk_sbox_checkout",
+        })
+        checkout.save()
+
+        adapter = PaymentService.get_adapter(self.restaurant, provider="card")
+
+        self.assertEqual(adapter.gateway.provider, "checkout")

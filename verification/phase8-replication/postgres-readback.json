@@ -1,0 +1,197 @@
+{
+    "qrTickets": [
+        {
+            "id": 1,
+            "status": "ready",
+            "order_id": 1,
+            "station_id": "bar"
+        },
+        {
+            "id": 2,
+            "status": "ready",
+            "order_id": 1,
+            "station_id": "kitchen"
+        }
+    ],
+    "environment": "cleverdining_phase8",
+    "catalogEdits": [
+        {
+            "id": 4,
+            "price": 31.0,
+            "item_name": "Phase 8 Saffron Risotto Edited",
+            "station_id": "kitchen",
+            "availability": false,
+            "is_alcoholic": false,
+            "double_upgrade_price": 0.0
+        },
+        {
+            "id": 5,
+            "price": 31.0,
+            "item_name": "Phase 8 Highball Edited",
+            "station_id": "bar",
+            "availability": false,
+            "is_alcoholic": true,
+            "double_upgrade_price": 7.0
+        },
+        {
+            "id": 6,
+            "price": 23.0,
+            "item_name": "Phase 8 QR Salad Edited",
+            "station_id": "kitchen",
+            "availability": true,
+            "is_alcoholic": false,
+            "double_upgrade_price": 0.0
+        },
+        {
+            "id": 7,
+            "price": 23.0,
+            "item_name": "Phase 8 QR Punch Edited",
+            "station_id": "bar",
+            "availability": true,
+            "is_alcoholic": false,
+            "double_upgrade_price": 0.0
+        }
+    ],
+    "recipeMovements": [
+        {
+            "id": 6,
+            "name": "Chicken",
+            "unit": "kg",
+            "order_id": "ed10fa12-fc2a-47b5-a9dc-24039ea41521",
+            "order_source": "staff",
+            "order_item_id": 1,
+            "quantity_after": 4.7,
+            "quantity_before": 5.0,
+            "quantity_change": -0.3
+        },
+        {
+            "id": 7,
+            "name": "Oil",
+            "unit": "l",
+            "order_id": "ed10fa12-fc2a-47b5-a9dc-24039ea41521",
+            "order_source": "staff",
+            "order_item_id": 1,
+            "quantity_after": 0.96,
+            "quantity_before": 1.0,
+            "quantity_change": -0.04
+        }
+    ],
+    "recipeAuditCounts": {
+        "created": 2,
+        "deleted": 2,
+        "updated": 1
+    },
+    "superAdminFixture": {
+        "id": 3,
+        "has_bar": false,
+        "bar_label": "Test Terrace Bar"
+    },
+    "tableServiceTickets": [
+        {
+            "id": "ed10fa12-fc2a-47b5-a9dc-24039ea41521",
+            "status": "delivered",
+            "group_id": "6d4f2372-52ba-4311-bccf-d7d6a880ec34",
+            "created_at": "2026-12-20T19:31:34.547501+05:30",
+            "session_id": "8301ba17-a708-4380-992e-35c531844378",
+            "station_id": "kitchen"
+        },
+        {
+            "id": "870ba722-51e9-47dd-b59b-fe6c289820b0",
+            "status": "delivered",
+            "group_id": "6d4f2372-52ba-4311-bccf-d7d6a880ec34",
+            "created_at": "2026-12-20T19:31:35.733919+05:30",
+            "session_id": "8301ba17-a708-4380-992e-35c531844378",
+            "station_id": "bar"
+        },
+        {
+            "id": "05463337-9179-40fc-8529-ffba716d2fe4",
+            "status": "delivered",
+            "group_id": "d07957ab-141c-498a-992a-ca5361f7300c",
+            "created_at": "2026-12-20T19:33:27.137042+05:30",
+            "session_id": "8301ba17-a708-4380-992e-35c531844378",
+            "station_id": "kitchen"
+        },
+        {
+            "id": "a6bddbec-ab22-47e5-9df6-4fd922a55d94",
+            "status": "delivered",
+            "group_id": "d07957ab-141c-498a-992a-ca5361f7300c",
+            "created_at": "2026-12-20T19:33:27.204901+05:30",
+            "session_id": "8301ba17-a708-4380-992e-35c531844378",
+            "station_id": "bar"
+        },
+        {
+            "id": "87c1e836-92a8-4448-a955-136e054c49d2",
+            "status": "delivered",
+            "group_id": "21974df7-b251-46a0-9b6c-bddc6ffd820f",
+            "created_at": "2026-12-20T19:36:13.674284+05:30",
+            "session_id": "8301ba17-a708-4380-992e-35c531844378",
+            "station_id": "kitchen"
+        },
+        {
+            "id": "bffc034f-c973-4b6b-b22f-9f85655a4eec",
+            "status": "delivered",
+            "group_id": "21974df7-b251-46a0-9b6c-bddc6ffd820f",
+            "created_at": "2026-12-20T19:36:13.744156+05:30",
+            "session_id": "8301ba17-a708-4380-992e-35c531844378",
+            "station_id": "bar"
+        }
+    ],
+    "orderDeductionSummaries": [
+        {
+            "status": "deducted",
+            "order_id": "ed10fa12-fc2a-47b5-a9dc-24039ea41521",
+            "created_at": "2026-12-20T19:31:40.446818+05:30",
+            "order_source": "staff",
+            "deducted_items": 1,
+            "unresolved_items": 0
+        },
+        {
+            "status": "unresolved",
+            "order_id": "870ba722-51e9-47dd-b59b-fe6c289820b0",
+            "created_at": "2026-12-20T19:31:44.687078+05:30",
+            "order_source": "staff",
+            "deducted_items": 0,
+            "unresolved_items": 1
+        },
+        {
+            "status": "unresolved",
+            "order_id": "1",
+            "created_at": "2026-12-20T19:33:14.056067+05:30",
+            "order_source": "qr",
+            "deducted_items": 0,
+            "unresolved_items": 2
+        },
+        {
+            "status": "unresolved",
+            "order_id": "05463337-9179-40fc-8529-ffba716d2fe4",
+            "created_at": "2026-12-20T19:33:37.044651+05:30",
+            "order_source": "staff",
+            "deducted_items": 0,
+            "unresolved_items": 1
+        },
+        {
+            "status": "unresolved",
+            "order_id": "a6bddbec-ab22-47e5-9df6-4fd922a55d94",
+            "created_at": "2026-12-20T19:33:42.80354+05:30",
+            "order_source": "staff",
+            "deducted_items": 0,
+            "unresolved_items": 1
+        },
+        {
+            "status": "unresolved",
+            "order_id": "87c1e836-92a8-4448-a955-136e054c49d2",
+            "created_at": "2026-12-20T19:36:23.753884+05:30",
+            "order_source": "staff",
+            "deducted_items": 0,
+            "unresolved_items": 1
+        },
+        {
+            "status": "unresolved",
+            "order_id": "bffc034f-c973-4b6b-b22f-9f85655a4eec",
+            "created_at": "2026-12-20T19:36:32.375358+05:30",
+            "order_source": "staff",
+            "deducted_items": 0,
+            "unresolved_items": 1
+        }
+    ]
+}

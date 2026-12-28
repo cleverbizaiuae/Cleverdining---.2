@@ -14,6 +14,7 @@ export type OrderItem = {
 export type Order = {
   id: string | number;
   backendId?: string;
+  stationTickets?: { id: number; stationLabel: string; status: "pending" | "preparing" | "ready" }[];
   order_items?: OrderItem[];
   items?: OrderItem[];
   total?: number;

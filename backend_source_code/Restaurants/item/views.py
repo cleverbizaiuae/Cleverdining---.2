@@ -1,13 +1,16 @@
 from rest_framework import viewsets, permissions
 from rest_framework.exceptions import ValidationError, PermissionDenied
 from .models import Item
-from .serializers import ItemSerializer
+from .serializers import ItemSerializer, TableServiceItemSerializer
 from accounts.permissions import IsOwnerRole,IsStaffRole,IsChefRole,IsCustomerRole,IsOwnerChefOrStaff
 from .pagination import ItemPagination
 from .filters import ItemFilter
 from core.filter_backends import SchemaSafeDjangoFilterBackend as DjangoFilterBackend
 from rest_framework import filters
 from restaurant.models import Restaurant
+from restaurant.catalog import catalog_restaurants
+from customer.qr_access import qr_catalog_restaurants
+from category.models import Category
 from accounts.models import ChefStaff
 from .permissions import IsStafforChefOfRestaurant
 from device.models import Device
@@ -17,6 +20,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from django.db.models import Sum, F
+from django.db import transaction
 from django.db.models.functions import Lower
 from order.models import OrderItem
 from restaurant.models import Restaurant
@@ -37,23 +41,24 @@ class ItemViewSet(viewsets.ModelViewSet):
     ordering = ['-created_time']
     search_fields = ['item_name', 'category__Category_name']
 
+    def get_serializer_class(self):
+        if self.request.query_params.get('catalog_mode') == 'table-service':
+            return TableServiceItemSerializer
+        return super().get_serializer_class()
+
+    def get_permissions(self):
+        allowed = super().get_permissions()
+        if self.get_serializer_class() is TableServiceItemSerializer:
+            allowed.append(IsOwnerRole())
+        return allowed
+
     def get_queryset(self):
         try:
-            user = self.request.user
-            role = getattr(user, 'role', None)
-            
-            # Optimized: Use select_related to avoid N+1 queries
-            base_qs = Item.objects.select_related('category', 'restaurant', 'sub_category')
-            
-            if role == 'owner':
-                return base_qs.filter(restaurant__owner=user)
-            elif role in ['chef', 'staff', 'manager']:
-                restaurant_ids = ChefStaff.objects.filter(
-                    user=user,
-                    action='accepted'
-                ).values_list('restaurant_id', flat=True)
-                return base_qs.filter(restaurant_id__in=restaurant_ids)
-            return Item.objects.none()
+            return Item.objects.select_related('category', 'restaurant', 'sub_category').filter(
+                restaurant__in=catalog_restaurants(self.request),
+            ).exclude(restaurant__has_bar=False, category__menu_section=Category.MenuSection.BAR)
+        except ValidationError:
+            raise
         except Exception as e:
             print(f"ItemViewSet.get_queryset error: {e}")
             import traceback
@@ -64,6 +69,8 @@ class ItemViewSet(viewsets.ModelViewSet):
         """Override list to ensure it never crashes."""
         try:
             return super().list(request, *args, **kwargs)
+        except ValidationError:
+            raise
         except Exception as e:
             print(f"ItemViewSet.list error: {e}")
             import traceback
@@ -75,28 +82,15 @@ class ItemViewSet(viewsets.ModelViewSet):
                 'results': []
             })
 
+    @transaction.atomic
     def perform_create(self, serializer):
         try:
-            user = self.request.user
-            role = getattr(user, 'role', None)
-
-            if role == 'owner':
-                restaurant = Restaurant.objects.filter(owner=user).first()
-                if not restaurant:
-                    raise ValidationError("You do not own a restaurant.")
-            elif role in ['chef', 'staff', 'manager']:
-                chef_staff = ChefStaff.objects.filter(
-                    user=user,
-                    action='accepted'
-                ).first()
-                if not chef_staff:
-                    raise ValidationError("You are not associated with any accepted restaurant.")
-                restaurant = chef_staff.restaurant
-            else:
-                raise PermissionDenied("You are not authorized to add items.")
+            restaurant = catalog_restaurants(self.request).select_for_update().first()
+            if not restaurant:
+                raise ValidationError("You are not associated with the selected restaurant.")
 
             item = serializer.save(restaurant=restaurant)
-            self.send_ws_event("item_created", item)
+            transaction.on_commit(lambda: self.send_ws_event("item_created", item))
         except (ValidationError, PermissionDenied):
             raise
         except Exception as e:
@@ -110,28 +104,43 @@ class ItemViewSet(viewsets.ModelViewSet):
                 return True
             role = getattr(user, 'role', None)
             if role in ['chef', 'staff', 'manager']:
-                return ChefStaff.objects.filter(
-                    user=user,
-                    restaurant=item.restaurant,
-                    action='accepted'
-                ).exists()
+                return (
+                    ChefStaff.objects.filter(user=user, restaurant=item.restaurant)
+                    .exclude(action='hold')
+                    .exists()
+                )
             return False
         except Exception as e:
             print(f"ItemViewSet.is_user_authorized error: {e}")
             return False
 
+    @transaction.atomic
     def perform_update(self, serializer):
         try:
-            item = self.get_object()
+            item = serializer.instance
             if not self.is_user_authorized(item):
                 raise PermissionDenied("You don't have permission to update this item.")
+            restaurant = Restaurant.objects.select_for_update().get(pk=item.restaurant_id)
+            item.refresh_from_db()
+            item.restaurant = restaurant
             item = serializer.save()
-            self.send_ws_event("item_updated", item)
-        except PermissionDenied:
+            transaction.on_commit(lambda: self.send_ws_event("item_updated", item))
+        except (ValidationError, PermissionDenied):
             raise
         except Exception as e:
             print(f"ItemViewSet.perform_update error: {e}")
             raise ValidationError(f"Failed to update item: {str(e)}")
+
+    @action(detail=True, methods=['patch'], url_path='sold-out', permission_classes=[permissions.IsAuthenticated, IsOwnerRole])
+    def set_sold_out(self, request, pk=None):
+        from rest_framework import serializers
+
+        item = self.get_object()
+        sold_out = serializers.BooleanField().run_validation(request.data.get('soldOut'))
+        item.sold_out_on = item.restaurant.service_date() if sold_out else None
+        item.save(update_fields=['sold_out_on', 'updated_time'])
+        self.send_ws_event('item_updated', item)
+        return Response(self.get_serializer(item).data)
 
     def perform_destroy(self, instance):
         if not self.is_user_authorized(instance):
@@ -337,30 +346,14 @@ class CustomerItemViewSet(viewsets.ReadOnlyModelViewSet):
     search_fields = ['item_name', 'category__Category_name']
 
     def get_queryset(self):
-        # Optimized: Use select_related to avoid N+1 queries for category and restaurant
-        # Filter only available items for customer-facing endpoint
         base_qs = Item.objects.select_related('category', 'restaurant', 'sub_category').filter(availability=True)
-        
-        # Allow anonymous access for customer-facing endpoint
-        if self.action == 'retrieve':
-            return base_qs.all()
-
-        # Return items from first restaurant for anonymous users
-        if self.request.user.is_anonymous:
-            restaurant_id = self.request.query_params.get('restaurant_id')
-            if restaurant_id:
-                return base_qs.filter(restaurant_id=restaurant_id)
-            
-            first_restaurant = Restaurant.objects.first()
-            if first_restaurant:
-                return base_qs.filter(restaurant=first_restaurant)
-            return Item.objects.none()
-        
-        restaurant_ids = self.request.user.devices.values_list('restaurant_id', flat=True)
-        val=list(restaurant_ids)
-        return base_qs.filter(restaurant_id__in=val)
-
-
+        restaurants = qr_catalog_restaurants(self.request)
+        if self.request.user.is_authenticated and not self.request.headers.get('X-Guest-Session-Token'):
+            restaurants = restaurants.filter(pk__in=self.request.user.devices.values('restaurant_id'))
+        restaurant = restaurants.order_by('pk').first()
+        if not restaurant:
+            return base_qs.none()
+        return base_qs.filter(restaurant=restaurant).exclude(sold_out_on=restaurant.service_date())
 
 
 
@@ -373,10 +366,11 @@ class MostSellingItemsAPIView(APIView):
         if getattr(user, 'role', '') == 'owner':
             restaurant_ids = Restaurant.objects.filter(owner=user).values_list('id', flat=True)
         elif getattr(user, 'role', '') in ['manager', 'staff', 'chef']:
-            restaurant_ids = ChefStaff.objects.filter(
-                user=user,
-                action='accepted'
-            ).values_list('restaurant_id', flat=True)
+            restaurant_ids = (
+                ChefStaff.objects.filter(user=user)
+                .exclude(action='hold')
+                .values_list('restaurant_id', flat=True)
+            )
 
         if not restaurant_ids:
              return Response([])
@@ -402,7 +396,6 @@ class MostSellingItemsAPIView(APIView):
         ]
 
         return Response(data)
-
 
 
 

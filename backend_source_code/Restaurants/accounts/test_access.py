@@ -2,6 +2,7 @@
 import os
 from io import StringIO
 from unittest.mock import patch
+from uuid import uuid4
 
 from django.core.management import call_command
 from django.test import TestCase
@@ -92,17 +93,19 @@ class AnonymousAccessTests(AccessFixture):
 
     def test_guest_actions_still_work_and_reveal_no_profile(self):
         client = client_for()
-        called = client.post("/api/table-messages", {
-            "deviceId": self.table.pk, "type": "chat", "message": "Hello"}, format="json")
-        self.assertEqual(called.status_code, 201)
-        earned = client.post("/api/loyalty/earn", {
-            "phone": self.customer.phone, "points": 5, "restaurantId": self.mine.pk}, format="json")
-        self.assertEqual(earned.status_code, 200)
-        self.assertNotIn("customer", earned.json())
+        message = {"deviceId": self.table.pk, "type": "chat", "message": "Hello"}
+        self.assertEqual(client.post("/api/table-messages", message, format="json").status_code, 403)
         # A stale account token on the phone must not stop a guest.
-        client.credentials(HTTP_AUTHORIZATION="Bearer expired")
-        self.assertEqual(client.post("/api/table-messages", {
-            "deviceId": self.table.pk, "type": "chat", "message": "Again"}, format="json").status_code, 201)
+        client.credentials(HTTP_X_GUEST_SESSION_TOKEN="access-guest", HTTP_AUTHORIZATION="Bearer expired")
+        self.assertEqual(client.post("/api/table-messages", message, format="json").status_code, 201)
+        GuestSession.objects.filter(pk=self.session.pk).update(
+            contact={"name": "Regular", "phone": self.customer.phone, "consent": True})
+        order = Order.objects.create(
+            restaurant=self.mine, device=self.table, guest_session=self.session, status="served",
+            payment_status="paid", amount_paid="20.00", total_price="20.00")
+        earned = client.post("/api/loyalty/earn", {"orderId": order.pk}, format="json")
+        self.assertEqual(earned.status_code, 200, earned.data)
+        self.assertNotIn("customer", earned.json())
 
     def test_chat_history_needs_the_table_session_or_the_team(self):
         path = f"/message/chat/?device_id={self.table.pk}&restaurant_id={self.mine.pk}"
@@ -156,7 +159,8 @@ class RestaurantScopeTests(AccessFixture):
             self.assertEqual(client.get(paths[name]).status_code, 404)
         self.assertEqual(client.patch(f"/api/leads/{self.lead.pk}", {"notes": "x"}, format="json").status_code, 404)
         self.assertEqual(client.post(
-            "/api/loyalty/redeem", {"phone": self.customer.phone, "points": 10}, format="json").status_code, 404)
+            "/api/loyalty/redeem", {"requestId": str(uuid4()), "customerId": self.customer.pk, "points": 10,
+                                    "description": "Reward"}, format="json").status_code, 404)
         client.delete(f"/api/table-messages/{self.alert.pk}")
         self.assertTrue(TableMessage.objects.filter(pk=self.alert.pk).exists())
 

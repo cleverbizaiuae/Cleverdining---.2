@@ -359,7 +359,6 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
                 {truncatedName}
               </h3>
 
-              {/* Meta Info Row */}
               <div className="flex items-center justify-center gap-3 text-sm text-muted-foreground">
                 <span className="flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
                   Popular

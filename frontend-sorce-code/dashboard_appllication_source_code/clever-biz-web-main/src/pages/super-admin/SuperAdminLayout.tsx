@@ -6,6 +6,7 @@ import { Toaster } from "react-hot-toast";
 import {
     LayoutDashboard,
     Users,
+    Boxes,
     ContactRound,
     Building2,
     Link2,
@@ -65,6 +66,10 @@ const SuperAdminLayout = () => {
     const navItems = [
         { label: "Dashboard", path: "/superadmin", icon: <LayoutDashboard size={20} /> },
         { label: "Management", path: "/superadmin/management", icon: <Users size={20} /> },
+        { label: "Packages", path: "/superadmin/packages", icon: <Building2 size={20} /> },
+        { label: "Licences", path: "/superadmin/licences", icon: <ContactRound size={20} /> },
+        { label: "Inventory health", path: "/superadmin/inventory-health", icon: <Boxes size={20} /> },
+        { label: "Settings", path: "/superadmin/settings", icon: <LayoutDashboard size={20} /> },
         { label: "Multi Location", path: "/superadmin/multi-location", icon: <Building2 size={20} /> },
         { label: "Integrations", path: "/superadmin/integrations", icon: <Link2 size={20} /> },
         { label: "CRM", path: "/superadmin/crm", icon: <ContactRound size={20} /> },
@@ -114,13 +119,13 @@ const SuperAdminLayout = () => {
                         </button>
 
                         {/* Navigation */}
-                        <nav className="flex-1 px-3 py-4 space-y-2">
+                        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-2">
                             {navItems.map((item) => {
                                 const isActive = location.pathname === item.path;
                                 return (
                                     <Link
                                         key={item.path}
-                                        to={item.path}
+                                        to={item.path} onClick={() => setSidebarOpen(false)}
                                         title={isCollapsed && !sidebarOpen ? item.label : undefined}
                                         className={`
                                         admin-sidebar-item flex items-center gap-3 px-4 py-3 rounded-xl transition-all
@@ -156,18 +161,18 @@ const SuperAdminLayout = () => {
                 </aside>
 
                 {/* --- Main Content --- */}
-                <div className={`flex-1 flex flex-col min-h-screen transition-all duration-300 ${isCollapsed ? "lg:ml-20" : "lg:ml-64"}`}>
+                <div className={`min-w-0 flex-1 flex flex-col min-h-screen transition-all duration-300 ${isCollapsed ? "lg:ml-20" : "lg:ml-64"}`}>
                     {/* Header */}
                     <header className="sticky top-0 z-30 h-16 sm:h-20 bg-white border-b border-slate-200 shadow-sm px-4 sm:px-8 flex items-center justify-between">
                         <div className="flex min-w-0 items-center gap-4">
                             <button
-                                onClick={() => setSidebarOpen(true)}
+                                aria-label="Open navigation" onClick={() => setSidebarOpen(true)}
                                 className="lg:hidden p-2 text-slate-500 hover:bg-slate-100 rounded-lg"
                             >
                                 <Menu size={24} />
                             </button>
                             <div className="min-w-0">
-                                <h1 className="admin-page-title truncate text-slate-900">Dashboard</h1>
+                                <h1 className="admin-page-title truncate text-slate-900">{navItems.find(item => item.path === location.pathname)?.label ?? "Dashboard"}</h1>
                                 <p className="hidden sm:block text-xs text-slate-400">{formattedDate}</p>
                             </div>
                         </div>

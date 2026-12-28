@@ -1,8 +1,9 @@
 from datetime import timedelta
 from decimal import Decimal
+import json
 
 from django.db import transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Case, F, When, Count, Q, Sum
 from django.db.models.functions import TruncDay, TruncHour
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -11,7 +12,8 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from accounts.access import IsRestaurantManager, IsRestaurantTeam, WORKING_STAFF_ACTIONS, restaurant_ids_for_request
+from accounts.access import IsFloorTeam, IsRestaurantManager, restaurant_ids_for_request
+from accounts.constants import WORKING_STAFF_ACTIONS
 from accounts.models import ChefStaff
 from device.models import Device
 from message.models import TableMessage
@@ -19,9 +21,11 @@ from order.models import Order
 from restaurant.models import Restaurant
 
 from .models import Lead
+from .qr_access import guest_session_for
 
 
-PAID_ORDER_FILTER = Q(payment_status="paid") | Q(status__in=["completed", "delivered", "served"])
+PAID_ORDER_FILTER = Q(amount_paid__gt=0) | Q(payment_status="paid")
+RECORDED_AMOUNT = Case(When(amount_paid__gt=0, then=F('amount_paid')), default=F('total_price'))
 
 
 def _to_decimal(value):
@@ -127,6 +131,21 @@ def _promote_next_queued_assistance(restaurant_id):
     return queued
 
 
+@transaction.atomic
+def resolve_visit_requests(session):
+    messages = session.table_requests.select_for_update().filter(
+        type__in=['assistance', 'call_waiter', 'cash_payment'], status__in=['pending', 'queued', 'acknowledged'])
+    rows = list(messages)
+    if not rows:
+        return
+    messages.update(status='resolved', updated_at=timezone.now())
+    for row in rows:
+        if row.type != 'cash_payment' and row.status != 'queued':
+            promoted = _promote_next_queued_assistance(row.restaurant_id)
+            if promoted:
+                transaction.on_commit(lambda message=promoted: _broadcast_service_alert(message), robust=True)
+
+
 class DailyStatsAPIView(APIView):
     permission_classes = [IsRestaurantManager]
 
@@ -137,7 +156,7 @@ class DailyStatsAPIView(APIView):
         active_queryset = queryset.exclude(status__in=["cancelled", "canceled"])
         paid_queryset = active_queryset.filter(PAID_ORDER_FILTER)
 
-        revenue = _to_decimal(paid_queryset.aggregate(total=Sum("total_price"))["total"])
+        revenue = _to_decimal(paid_queryset.aggregate(total=Sum(RECORDED_AMOUNT))["total"])
         orders_count = active_queryset.count()
         average_order_value = revenue / orders_count if orders_count else Decimal("0.00")
         active_staff = ChefStaff.objects.filter(restaurant_id__in=restaurant_ids_for_request(request), action__in=WORKING_STAFF_ACTIONS).count()
@@ -179,7 +198,7 @@ class SalesAnalyticsAPIView(APIView):
             .annotate(period=trunc("created_time"))
             .values("period")
             .annotate(
-                revenue=Sum("total_price", filter=PAID_ORDER_FILTER),
+                revenue=Sum(RECORDED_AMOUNT, filter=PAID_ORDER_FILTER),
                 orders=Count("id"),
             )
             .order_by("period")
@@ -255,12 +274,12 @@ class TableMessagesAPIView(APIView):
 
     def get_authenticators(self):
         # A stale token on a guest's phone must not stop them calling a waiter.
-        if self.request is not None and self.request.method == "POST":
+        if self.request is not None and self.request.method == "POST" and self.request.headers.get("X-Guest-Session-Token"):
             return []
         return super().get_authenticators()
 
     def get_permissions(self):
-        return [AllowAny() if self.request.method == "POST" else IsRestaurantTeam()]
+        return [AllowAny() if self.request.method == "POST" else IsFloorTeam()]
 
     def _message_queryset(self, request, identifier=None):
         queryset = TableMessage.objects.select_related("restaurant", "device").order_by("-created_at")
@@ -284,23 +303,32 @@ class TableMessagesAPIView(APIView):
         device_id = request.data.get("deviceId") or request.data.get("device_id")
         restaurant_id = request.data.get("restaurantId") or request.data.get("restaurant_id")
 
-        device = None
-        if device_id:
-            device = Device.objects.filter(pk=device_id).select_related("restaurant").first()
-        if not device and table_number:
-            device_query = Device.objects.filter(table_number=str(table_number))
-            if restaurant_id:
-                device_query = device_query.filter(restaurant_id=restaurant_id)
-            device = device_query.select_related("restaurant").first()
-        if not device and table_name:
-            device_query = Device.objects.filter(table_name=table_name)
-            if restaurant_id:
-                device_query = device_query.filter(restaurant_id=restaurant_id)
-            device = device_query.select_related("restaurant").first()
-
-        restaurant = device.restaurant if device else None
-        if not restaurant and restaurant_id:
-            restaurant = Restaurant.objects.filter(pk=restaurant_id).first()
+        guest = guest_session_for(request)
+        if guest:
+            device = guest.device
+            restaurant = device.restaurant
+            if (device_id and str(device_id) != str(device.pk)) or (restaurant_id and str(restaurant_id) != str(restaurant.pk)):
+                return Response({"error": "Your guest session does not belong to this table."}, status=status.HTTP_403_FORBIDDEN)
+            if device.action != 'active' or restaurant.status != 'active' or restaurant.ordering_mode == Restaurant.OrderingMode.STAFF:
+                return Response({"error": "Please ask a team member for help."}, status=status.HTTP_403_FORBIDDEN)
+            table_name, table_number = device.table_name, device.table_number
+        else:
+            allowed_ids = restaurant_ids_for_request(request)
+            if not allowed_ids:
+                return Response({"error": "Scan your table QR code to continue."}, status=status.HTTP_403_FORBIDDEN)
+            tables = Device.objects.filter(restaurant_id__in=allowed_ids, action='active').select_related('restaurant')
+            if device_id:
+                tables = tables.filter(pk=int(device_id)) if str(device_id).isdecimal() and len(str(device_id)) <= 18 else tables.none()
+            elif table_number:
+                tables = tables.filter(table_number=table_number)
+            elif table_name:
+                tables = tables.filter(table_name=table_name)
+            else:
+                tables = tables.none()
+            device = tables.first()
+            if not device:
+                return Response({"error": "Table not found."}, status=status.HTTP_404_NOT_FOUND)
+            restaurant = device.restaurant
 
         try:
             parsed_table_number = int(table_number) if table_number not in (None, "") else None
@@ -310,8 +338,19 @@ class TableMessagesAPIView(APIView):
         message_type = str(request.data.get("type") or "chat").lower()
         if message_type not in {choice[0] for choice in TableMessage.TYPE_CHOICES}:
             message_type = "chat"
+        message_text = str(request.data.get("message") or "").strip()[:2000]
+        if guest and message_type == "cash_payment":
+            try:
+                order_id = int(json.loads(message_text)["orderId"])
+            except (TypeError, ValueError, KeyError):
+                return Response({"error": "An order ID is required."}, status=status.HTTP_400_BAD_REQUEST)
+            if not Order.objects.filter(pk=order_id, guest_session=guest, device=device, restaurant=restaurant).exists():
+                return Response({"error": "Order not found."}, status=status.HTTP_404_NOT_FOUND)
+            message_text = json.dumps({"orderId": order_id})
 
         status_value = str(request.data.get("status") or "pending").lower()
+        if guest:
+            status_value = "pending"
         if status_value == "unread":
             status_value = "pending"
         if status_value not in {choice[0] for choice in TableMessage.STATUS_CHOICES}:
@@ -319,6 +358,12 @@ class TableMessagesAPIView(APIView):
 
         is_assistance = message_type in {"assistance", "call_waiter"}
         with transaction.atomic():
+            Device.objects.select_for_update().get(pk=device.pk)
+            if guest and message_type == "cash_payment":
+                existing = TableMessage.objects.filter(device=device, restaurant=restaurant, type=message_type,
+                                                       message=message_text, status="pending").first()
+                if existing:
+                    return Response(_table_message_payload(existing))
             if is_assistance:
                 active_request = (
                     TableMessage.objects.select_for_update()
@@ -327,10 +372,7 @@ class TableMessagesAPIView(APIView):
                         type__in=["assistance", "call_waiter"],
                         status__in=["pending", "queued", "acknowledged"],
                     )
-                    .filter(
-                        Q(device=device) if device else
-                        Q(table_number=parsed_table_number, table_name=table_name)
-                    )
+                    .filter(device=device)
                     .order_by("created_at")
                     .first()
                 )
@@ -352,12 +394,12 @@ class TableMessagesAPIView(APIView):
                 status_value = "queued" if pending_count >= 3 else "pending"
 
             message = TableMessage.objects.create(
-                restaurant=restaurant,
+                guest_session=guest, restaurant=restaurant,
                 device=device,
                 table_number=parsed_table_number,
                 table_name=table_name or getattr(device, "table_name", "") or (f"Table {parsed_table_number}" if parsed_table_number else "Table"),
                 type=message_type,
-                message=str(request.data.get("message") or "").strip(),
+                message=message_text,
                 status=status_value,
             )
 
@@ -453,7 +495,7 @@ class EnsureLocationMetricsAPIView(APIView):
         orders = Order.objects.filter(restaurant_id__in=restaurant_ids)
         devices = Device.objects.filter(restaurant_id__in=restaurant_ids)
         paid_orders = orders.filter(PAID_ORDER_FILTER)
-        revenue = _to_decimal(paid_orders.aggregate(total=Sum("total_price"))["total"])
+        revenue = _to_decimal(paid_orders.aggregate(total=Sum(RECORDED_AMOUNT))["total"])
 
         return Response({
             "ok": True,

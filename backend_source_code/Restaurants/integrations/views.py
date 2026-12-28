@@ -10,6 +10,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from accounts.constants import WORKING_STAFF_ACTIONS
 from accounts.models import ChefStaff
 from restaurant.models import Restaurant
 from .dialog360_config import Dialog360ConfigurationError, configure_360dialog_webhook
@@ -49,8 +50,8 @@ class Dialog360SettingsView(APIView):
     def get_restaurant(self, user):
         if getattr(user, "role", None) == "owner":
             return Restaurant.objects.filter(owner=user).first()
-        if getattr(user, "role", None) in ["manager", "chef", "staff"]:
-            staff = ChefStaff.objects.filter(user=user, action="accepted").first()
+        if getattr(user, "role", None) == "manager":
+            staff = ChefStaff.objects.filter(user=user, action__in=WORKING_STAFF_ACTIONS, restaurant__status="active").first()
             return staff.restaurant if staff else None
         return None
 
@@ -72,7 +73,7 @@ class Dialog360SettingsView(APIView):
             "displayNumber": restaurant.whatsapp_business_display_number or "",
             "channelId": restaurant.whatsapp_360dialog_channel_id or "",
             "apiVersion": restaurant.whatsapp_api_version or "v20.0",
-            "verifyToken": restaurant.whatsapp_webhook_verify_token or getattr(settings, "WHATSAPP_360DIALOG_VERIFY_TOKEN", ""),
+            "verifyToken": restaurant.whatsapp_webhook_verify_token or "",
             "callbackUrl": callback_url,
             "webhookRegistered": webhook_registered,
             "greetingTone": restaurant.whatsapp_greeting_tone or "classic",

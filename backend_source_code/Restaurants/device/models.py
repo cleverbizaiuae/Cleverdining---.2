@@ -84,6 +84,8 @@ class GuestSession(models.Model):
     device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name='guest_sessions')
     session_token = models.CharField(max_length=255, unique=True)
     is_active = models.BooleanField(default=True)
+    is_private = models.BooleanField(default=False)
+    contact = models.JSONField(default=dict, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(null=True, blank=True)
     last_seen_at = models.DateTimeField(auto_now=True)
@@ -125,6 +127,7 @@ class Reservation(models.Model):
     reminder_24h_sent_at = models.DateTimeField(null=True, blank=True)
     reminder_2h_sent_at = models.DateTimeField(null=True, blank=True)
     follow_up_sent_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=128, unique=True, null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

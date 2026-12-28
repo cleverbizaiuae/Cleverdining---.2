@@ -70,6 +70,8 @@ class CallSession(models.Model):
 
 
 class TableMessage(models.Model):
+    guest_session = models.ForeignKey('device.GuestSession', null=True, blank=True, on_delete=models.SET_NULL,
+                                      related_name='table_requests')
     TYPE_CHOICES = [
         ("chat", "Chat"),
         ("assistance", "Assistance"),

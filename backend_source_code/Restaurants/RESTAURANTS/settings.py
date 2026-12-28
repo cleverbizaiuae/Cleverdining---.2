@@ -473,6 +473,9 @@ else:
     EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
     DEFAULT_FROM_EMAIL = 'noreply@cleverdining.com'
 
+# Who hears about a failed daily stock check. Comma separated.
+INVENTORY_ALERT_EMAILS = env.list('INVENTORY_ALERT_EMAILS', default=[])
+
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Logging configuration

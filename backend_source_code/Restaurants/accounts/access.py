@@ -3,11 +3,9 @@ from rest_framework.permissions import BasePermission
 
 from restaurant.models import Restaurant
 
+from .constants import WORKING_STAFF_ACTIONS
 from .models import ChefStaff
 from .permissions import IsSuperAdmin
-
-# Team members are saved as "accepted"; older rows may say "active".
-WORKING_STAFF_ACTIONS = ("accepted", "active")
 
 
 def restaurant_ids_for_user(user):
@@ -52,6 +50,6 @@ class IsRestaurantManager(RoleAccess):
     roles = frozenset({"owner", "manager"})
 
 
-class IsRestaurantTeam(RoleAccess):
-    """Anyone who works in a restaurant, and Super Admins."""
-    roles = frozenset({"owner", "manager", "staff", "chef"})
+class IsFloorTeam(RoleAccess):
+    """People who look after guests at the tables, and Super Admins."""
+    roles = frozenset({"owner", "manager", "staff"})

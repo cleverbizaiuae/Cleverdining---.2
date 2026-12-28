@@ -1,5 +1,8 @@
 import { useOwner } from "@/context/ownerContext";
 import { useRole } from "@/hooks/useRole";
+import { UnpaidOrderList } from "./InventoryOverview";
+import type { UnpaidOrder } from "./inventory";
+import { errorText } from "./tableService";
 import { useCallback, useEffect, useState, useRef, useContext } from "react";
 import { WebSocketContext } from "@/hooks/WebSocketProvider";
 import { getStaffOrderFromViewState } from "@/hooks/staffServiceAlerts";
@@ -320,6 +323,24 @@ const ScreenRestaurantOrderList = () => {
 
   // 2. Actions
   const [isClosingDay, setIsClosingDay] = useState(false);
+  // Orders that were never paid need a decision before the day can close, because stock depends on it.
+  const [unpaid, setUnpaid] = useState<{ restaurantId: number; orders: UnpaidOrder[] } | null>(null);
+  const [savingUnpaid, setSavingUnpaid] = useState(false);
+  const chooseUnpaid = async (order: UnpaidOrder, choice: "served" | "never_cooked") => {
+    if (!unpaid || savingUnpaid) return;
+    setSavingUnpaid(true);
+    try {
+      await axiosInstance.post('/api/staff/inventory/unpaid-orders/', { source: order.source, orderId: order.orderId, choice },
+        { params: { restaurantId: unpaid.restaurantId } });
+      const orders = unpaid.orders.filter((row) => row !== order);
+      setUnpaid(orders.length ? { ...unpaid, orders } : null);
+      if (!orders.length) toast.success("Every unpaid order has a decision. You can close the day now.");
+    } catch (failure) {
+      toast.error(errorText(failure));
+    } finally {
+      setSavingUnpaid(false);
+    }
+  };
 
   const handleCloseDay = async () => {
     setIsClosingDay(true);
@@ -339,7 +360,9 @@ const ScreenRestaurantOrderList = () => {
       console.error(error);
       const errorMsg = error.response?.data?.error || "Failed to close day";
 
-      if (error.response?.data?.blocking_orders) {
+      if (error.response?.data?.unpaid_orders) {
+        setUnpaid({ restaurantId: error.response.data.restaurant_id, orders: error.response.data.unpaid_orders });
+      } else if (error.response?.data?.blocking_orders) {
         toast.error(
           <div>
             <p className="font-bold text-sm">Cannot Close Day</p>
@@ -780,8 +803,13 @@ const ScreenRestaurantOrderList = () => {
       {/* CLOSE DAY CONFIRMATION MODAL */}
       {showCloseDayConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6">
-            <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-4">
+          <div className={`bg-white rounded-xl shadow-xl w-full p-6 ${unpaid ? "max-w-2xl" : "max-w-sm"}`}>
+            {unpaid && <div className="mb-4">
+              <h3 className="mb-1 text-base font-semibold text-slate-900">Unpaid orders need a decision</h3>
+              <p className="mb-4 text-sm text-slate-600">Choose whether each order was served or never cooked. Served orders are written off and taken out of stock. Your choice closes the order and cannot be undone.</p>
+              <div className="max-h-[50dvh] overflow-y-auto pr-1"><UnpaidOrderList orders={unpaid.orders} busy={savingUnpaid} onChoose={chooseUnpaid} /></div>
+            </div>}
+            <div className={`bg-amber-50 border border-amber-200 rounded-lg p-4 mb-4 ${unpaid ? "hidden" : ""}`}>
               <h3 className="text-amber-800 font-bold mb-1">Close Day?</h3>
               <p className="text-amber-700 text-xs leading-relaxed">
                 Are you sure you want to close the day? This will clear the order list and prepare you for a fresh start for the new day. All current orders will be archived and removed from view.
@@ -792,14 +820,14 @@ const ScreenRestaurantOrderList = () => {
             </p>
             <div className="flex gap-3">
               <button
-                onClick={() => setShowCloseDayConfirm(false)}
+                onClick={() => { setShowCloseDayConfirm(false); setUnpaid(null); }}
                 className="flex-1 h-9 border border-slate-200 rounded-lg text-sm text-slate-600 font-medium hover:bg-slate-50"
               >
                 Cancel
               </button>
               <button
                 onClick={handleCloseDay}
-                disabled={isClosingDay}
+                disabled={isClosingDay || Boolean(unpaid)}
                 className="flex-1 h-9 bg-[#0055FE] hover:bg-[#0047D1] rounded-lg text-sm text-white font-medium shadow-lg shadow-blue-500/20 flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {isClosingDay ? 'Closing...' : 'Confirm'}

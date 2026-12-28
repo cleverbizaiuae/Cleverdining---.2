@@ -27,6 +27,7 @@ const ScreenSuperAdminLogin = () => {
                 localStorage.removeItem(key);
             }
             sessionStorage.removeItem("profile_synced");
+            sessionStorage.removeItem("staffLoginPath");
             localStorage.setItem("superAdminToken", data.access);
             localStorage.setItem("superAdminAuth", "true");
             navigate("/superadmin", { replace: true });

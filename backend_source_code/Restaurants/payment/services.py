@@ -102,8 +102,8 @@ def settle_bulk_split_payment(payment):
     session = anchor.guest_session
     eligible_statuses = ['pending', 'preparing', 'served', 'delivered', 'completed', 'awaiting_cash']
     session_scope = Q(guest_session=session)
-    if session and session.created_at:
-        session_scope |= Q(device=anchor.device, created_time__gte=session.created_at)
+    if session and not session.is_private and session.created_at:
+        session_scope |= Q(device=anchor.device, created_time__gte=session.created_at, guest_session__is_private=False)
     orders = Order.objects.filter(
         session_scope,
         restaurant=anchor.restaurant,
@@ -216,8 +216,15 @@ class PaymentService:
             session.is_active = False
             session.save(update_fields=['is_active'])
 
+        from customer.compat_views import resolve_visit_requests
+        resolve_visit_requests(session)
         Cart.objects.filter(guest_session=session).delete()
-        ChatMessage.objects.filter(device=order.device).delete()
+        messages = ChatMessage.objects.filter(device=order.device)
+        if session.is_private:
+            messages = messages.filter(guest_session=session)
+        else:
+            messages = messages.exclude(guest_session__is_private=True)
+        messages.delete()
 
         try:
             async_to_sync(channel_layer.group_send)(
@@ -294,28 +301,34 @@ class PaymentService:
                 f"Provider '{resolved_provider}' is not enabled for region {getattr(restaurant, 'region', 'UAE')}"
             )
 
+        def first_configured(queryset):
+            for candidate in queryset.order_by('-is_active', '-updated_at'):
+                if candidate.has_credentials():
+                    return candidate
+            return None
+
         gateway = None
         if resolved_provider:
-            gateway = PaymentGateway.objects.filter(
+            gateway = first_configured(PaymentGateway.objects.filter(
                 restaurant=restaurant,
                 provider=resolved_provider,
                 is_active=True,
                 is_enabled=True,
-            ).first()
+            ))
             if not gateway and not explicit_requested:
-                gateway = PaymentGateway.objects.filter(
+                gateway = first_configured(PaymentGateway.objects.filter(
                     restaurant=restaurant,
                     provider__in=list(allowed),
                     is_active=True,
                     is_enabled=True,
-                ).first()
+                ))
         else:
-            gateway = PaymentGateway.objects.filter(
+            gateway = first_configured(PaymentGateway.objects.filter(
                 restaurant=restaurant,
                 provider__in=list(allowed),
                 is_active=True,
                 is_enabled=True,
-            ).first()
+            ))
 
         # Generic "card" checkout should use any active configured provider,
         # rather than getting stuck on an empty default gateway record.
@@ -332,6 +345,15 @@ class PaymentService:
             )
             if configured_gateway:
                 gateway = configured_gateway
+            elif not gateway and candidates:
+                # The selected gateway has no credentials, so use another one that
+                # is connected. With no gateway selected, online payment is off.
+                gateway = first_configured(PaymentGateway.objects.filter(
+                    restaurant=restaurant,
+                    provider__in=list(allowed),
+                    is_enabled=True,
+                    connection_status="connected",
+                ))
 
         # Legacy fallback for StripeDetails-backed setups.
         if not gateway and (not resolved_provider or resolved_provider == 'stripe'):
@@ -349,7 +371,7 @@ class PaymentService:
 
         if not gateway:
             raise ValidationError(
-                f"No active payment gateway found for provider: {resolved_provider or 'any'}"
+                "Online payments are not configured for this restaurant. Please choose cash or ask staff for help."
             )
 
         if not gateway.has_credentials():
@@ -606,8 +628,12 @@ class PaymentService:
                 main_order = payment.order
                 orders_to_update = [main_order]
                 if payment.created_by == 'guest_bulk' and main_order.guest_session:
+                    session = main_order.guest_session
+                    scope = Q(guest_session=session)
+                    if not session.is_private:
+                        scope |= Q(device=main_order.device, guest_session__is_private=False)
                     bulk_orders = Order.objects.filter(
-                        Q(guest_session=main_order.guest_session) | Q(device=main_order.device),
+                        scope,
                         restaurant=main_order.restaurant,
                         status__in=['awaiting_payment', 'pending', 'preparing', 'served', 'delivered', 'completed', 'awaiting_cash'],
                     ).exclude(id=main_order.id).exclude(payment_status='paid').order_by('created_time', 'id')

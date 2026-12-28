@@ -15,6 +15,7 @@ from datetime import datetime
 from rest_framework.pagination import PageNumberPagination
 from accounts.permissions import IsSuperAdmin
 from restaurant.region_config import SUPPORTED_REGIONS
+from rest_framework.permissions import IsAuthenticated
 
 class ChefAndStaffPagination(PageNumberPagination):
     page_size = 2

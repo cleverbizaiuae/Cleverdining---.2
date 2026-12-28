@@ -100,7 +100,7 @@ export const NotFoundPage = () => {
             </h2>
             <p className="text-lg text-gray-300 max-w-2xl mx-auto leading-relaxed">
               The page you're looking for seems to have vanished into the
-              digital void. Don't worry though – even the best explorers
+              digital void. Don't worry though, even the best explorers
               sometimes take a wrong turn.
             </p>
           </div>

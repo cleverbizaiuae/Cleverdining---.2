@@ -1,18 +1,29 @@
 from django.db.models.signals import post_save, post_delete
 from django.dispatch import receiver
+from django.db import transaction
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from category.models import Category
 from item.models import Item
 from restaurant.models import Restaurant
 
-from .models import CartItem, UpsellItemSetting, UpsellRule, UpsellSetting
+from .models import CartItem, Order, UpsellItemSetting, UpsellRule, UpsellSetting
 from .upsell_cache import (
     invalidate_restaurant_upsell_config,
     invalidate_restaurant_upsell_menu,
     schedule_restaurant_upsell_warm,
 )
 import json
+
+
+@receiver(post_save, sender=Order)
+def record_guest_visit_on_payment(sender, instance, raw=False, update_fields=None, **kwargs):
+    if raw or instance.payment_status != 'paid' or not instance.guest_session_id:
+        return
+    if update_fields is not None and 'payment_status' not in update_fields:
+        return
+    from customer.views import record_paid_guest_visit
+    transaction.on_commit(lambda: record_paid_guest_visit(instance.pk), robust=True)
 
 
 def _restaurant_id(instance):

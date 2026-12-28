@@ -42,7 +42,10 @@ from payment.provider_views import (
 )
 from order.walk_in_views import OrderWalkInAPIView
 
+from owners.operations import Contact
+
 urlpatterns = [
+    path("api/table-service/contact", Contact.as_view()),
     path('admin/', admin.site.urls),
     path('', health_check),
     path('api/health/', health_check),

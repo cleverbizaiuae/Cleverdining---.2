@@ -11,7 +11,7 @@ from order.models import Order
 from .models import OrderBill, OrderBillItem, Payment, PaymentAllocation
 
 TWO_PLACES = Decimal("0.01")
-PAYMENT_EPSILON = Decimal("0.01")
+PAYMENT_EPSILON = Decimal("0.00")
 
 
 def _to_decimal(value: Any) -> Decimal:

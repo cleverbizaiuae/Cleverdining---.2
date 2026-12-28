@@ -3,7 +3,7 @@ from rest_framework.viewsets import ReadOnlyModelViewSet
 from rest_framework.response import Response
 from rest_framework import permissions
 from django.utils import timezone
-from .models import ChatMessage, UnreadCount
+from .models import ChatMessage
 from django.db.models import Q
 from .serializers import ChatMessageSerializer
 from accounts.access import restaurant_ids_for_request
@@ -25,25 +25,28 @@ class ChatMessageViewSet(ReadOnlyModelViewSet):
         return super().get_authenticators()
 
     def get_queryset(self):
+        messages = ChatMessage.objects.select_related('device', 'restaurant', 'guest_session').order_by('timestamp')
         session_token = self.request.headers.get('X-Guest-Session-Token')
         if session_token:
             from device.models import GuestSession
-            session = GuestSession.objects.filter(session_token=session_token).first()
+            session = GuestSession.objects.filter(session_token=session_token, is_active=True).first()
             if not session:
-                return ChatMessage.objects.none()
-            return ChatMessage.objects.filter(
-                device=session.device,
-                timestamp__gte=session.created_at,
-            ).order_by('timestamp')
+                return messages.none()
+            own = Q(guest_session=session)
+            if not session.is_private:
+                # Older messages were saved without a session.
+                own |= Q(guest_session__isnull=True, timestamp__gte=session.created_at)
+            return messages.filter(own, device=session.device)
 
-        messages = ChatMessage.objects.filter(
-            restaurant_id__in=restaurant_ids_for_request(self.request)
-        ).order_by('timestamp')
+        messages = messages.filter(restaurant_id__in=restaurant_ids_for_request(self.request))
         device_id = self.request.query_params.get('device_id')
         if self.action == 'list':
             if not str(device_id or '').isdecimal():
                 return messages.none()
-            messages = messages.filter(device_id=device_id)
+            # Guests who have left take their conversation with them.
+            messages = messages.filter(
+                Q(guest_session__is_active=True) | Q(guest_session__isnull=True), device_id=device_id,
+            )
         return messages
 
 
@@ -137,7 +140,7 @@ class MarkAllReadView(APIView):
                 restaurant_ids = list(user.restaurants.values_list('id', flat=True)) if hasattr(user, 'restaurants') else []
             elif getattr(user, 'role', '') in ['staff', 'chef', 'manager']:
                 from accounts.models import ChefStaff
-                cs = ChefStaff.objects.filter(user=user, action='accepted').first()
+                cs = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if cs:
                     restaurant_ids = [cs.restaurant_id]
                 else:
@@ -186,7 +189,7 @@ class ClearChatView(APIView):
                     restaurant_ids = list(user.restaurants.values_list('id', flat=True))
             elif getattr(user, 'role', '') in ['staff', 'chef', 'manager']:
                 from accounts.models import ChefStaff
-                cs = ChefStaff.objects.filter(user=user, action='accepted').first()
+                cs = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if cs:
                     restaurant_ids = [cs.restaurant_id]
                 else:

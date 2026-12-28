@@ -1,9 +1,12 @@
 import { useState, useEffect } from "react";
 import { cachedGet } from "@/lib/requestCache";
+import { CASHIER_DASHBOARD_PATHS } from "@/lib/auth";
 import type { NavigateFunction } from "react-router";
 
 export type UserRole =
   | "chef"
+  | "bartender"
+  | "cashier"
   | "staff"
   | "owner"
   | "admin"
@@ -41,6 +44,8 @@ const roleDashboardMap: Record<Exclude<UserRole, null>, string> = {
   owner: "/restaurant",
   manager: "/restaurant", // Manager shares Owner Dashboard
   chef: "/chef",
+  bartender: "/ts/stationadmindashboard/orders",
+  cashier: CASHIER_DASHBOARD_PATHS.qr,
   staff: "/staff",
   customer: "/",
 };

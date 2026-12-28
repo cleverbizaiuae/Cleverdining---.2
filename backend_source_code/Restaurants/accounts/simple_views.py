@@ -7,7 +7,8 @@ from rest_framework.response import Response
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework_simplejwt.tokens import RefreshToken
-from .models import User
+from .constants import WORKING_STAFF_ACTIONS
+from .models import ChefStaff, User
 from .permissions import IsSuperAdmin
 from .login_utils import find_user_for_login
 from restaurant.models import Restaurant
@@ -90,6 +91,11 @@ class SimpleLoginView(APIView):
                 )
             
             logger.info(f"Password verified for: {email}")
+
+            if user.role == 'bartender' and not ChefStaff.objects.filter(user=user, action__in=WORKING_STAFF_ACTIONS, restaurant__has_bar=True).exists():
+                return Response({'detail': 'Bartender access is unavailable for this restaurant.'}, status=status.HTTP_403_FORBIDDEN)
+            if user.role == 'cashier' and not ChefStaff.objects.filter(user=user, action__in=WORKING_STAFF_ACTIONS, restaurant__status='active').exists():
+                return Response({'detail': 'Cashier access is unavailable for this restaurant.'}, status=status.HTTP_403_FORBIDDEN)
             
             if self.require_super_admin and not IsSuperAdmin.allows_user(user):
                 logger.warning(f"Super Admin sign-in refused for: {email}")
@@ -135,7 +141,7 @@ class SimpleLoginView(APIView):
             try:
                 if getattr(user, 'role', None) == 'owner':
                     user_data['owner_id'] = user.id
-                elif getattr(user, 'role', None) in ['chef', 'staff', 'manager']:
+                elif getattr(user, 'role', None) in ['chef', 'staff', 'manager', 'bartender', 'cashier']:
                     # Try to get owner from restaurant
                     staff_role = user.staff_roles.first()
                     if staff_role and staff_role.restaurant:
@@ -175,12 +181,12 @@ class SimpleLoginView(APIView):
                         }]
                 except Exception as rest_error:
                     logger.warning(f"Could not load restaurants: {str(rest_error)}")
-            elif getattr(user, 'role', None) in ['chef', 'staff', 'manager']:
+            elif getattr(user, 'role', None) in ['chef', 'staff', 'manager', 'bartender', 'cashier']:
                 try:
                     staff_role = (
                         user.staff_roles
                         .select_related('restaurant')
-                        .filter(action='accepted')
+                        .exclude(action='hold')
                         .first()
                     )
                     restaurant = staff_role.restaurant if staff_role else None

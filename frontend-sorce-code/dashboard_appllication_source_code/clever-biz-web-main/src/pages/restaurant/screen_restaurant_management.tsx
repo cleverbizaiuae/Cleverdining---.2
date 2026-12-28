@@ -1,6 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { useOwner } from "@/context/ownerContext";
 import { useEffect, useState, type FormEvent } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useRestaurantContext } from "@/lib/useRestaurantContext";
+import { invalidateApiCache } from "@/lib/requestCache";
 import {
   Search,
   Plus,
@@ -13,7 +16,6 @@ import {
   User
 } from "lucide-react";
 import axiosInstance from "@/lib/axios";
-import { invalidateApiCache } from "@/lib/requestCache";
 import toast from "react-hot-toast";
 
 // --- COMPONENTS ---
@@ -40,14 +42,21 @@ const Modal = ({ isOpen, onClose, title, children, maxWidth = "max-w-md" }: any)
 };
 
 const ScreenRestaurantManagement = () => {
+  const { restaurantId } = useRestaurantContext();
+  const { data: restaurantSettings } = useQuery({
+    queryKey: ["team-restaurant-settings", restaurantId],
+    queryFn: async () => (await axiosInstance.get<{ has_bar?: boolean }>("/owners/restaurant-settings/", { params: { restaurant_id: restaurantId } })).data,
+    refetchInterval: 30000,
+  });
+  const hasBar = restaurantSettings?.has_bar === true;
   const {
     members,
     membersSearchQuery,
     fetchMembers,
     createMember,
     updateMemberStatus,
-    setMembers,
     setMembersSearchQuery,
+    setMembers,
   } = useOwner();
 
   // State
@@ -64,6 +73,7 @@ const ScreenRestaurantManagement = () => {
     name: "",
     email: "",
     password: "",
+    passcode: "",
     role: "staff",
   });
   const [createErrors, setCreateErrors] = useState({
@@ -80,8 +90,9 @@ const ScreenRestaurantManagement = () => {
   const [passwordErrors, setPasswordErrors] = useState<Record<string, string>>({});
   // Effects
   useEffect(() => {
+    invalidateApiCache("chef-staff");
     fetchMembers();
-  }, [fetchMembers]);
+  }, [fetchMembers, hasBar]);
 
   const handleSearch = (e: any) => {
     setMembersSearchQuery(e.target.value);
@@ -96,6 +107,7 @@ const ScreenRestaurantManagement = () => {
       name: member.first_name || "", // Assuming backend uses first_name/last_name or name
       email: member.email || "", // Add email
       password: "",
+      passcode: "",
       role: member.role || "staff"
     });
     setIsEditModalOpen(true);
@@ -149,6 +161,7 @@ const ScreenRestaurantManagement = () => {
       data.append("username", formData.email.trim()); // Use email as username
       data.append("password", formData.password);
       data.append("role", formData.role);
+      if (formData.role === "cashier") data.append("passcode", formData.passcode);
 
       await createMember(data);
 
@@ -158,6 +171,7 @@ const ScreenRestaurantManagement = () => {
         name: "",
         email: "",
         password: "",
+      passcode: "",
         role: "staff",
       });
       setCreateErrors({ name: "", email: "", password: "" });
@@ -180,16 +194,13 @@ const ScreenRestaurantManagement = () => {
         // username: formData.email, // Use email as username if needed, but usually email is immutable or separate. 
         // For now, let's assuming removing it from payload relies on existing username or separate email update if changed.
         // User requested removing username field.
-        role: formData.role
+        role: formData.role,
+        ...(formData.role === "cashier" && formData.passcode ? { passcode: formData.passcode } : {}),
       });
       invalidateApiCache("chef-staff");
-      setMembers((currentMembers) =>
-        currentMembers.map((member) =>
-          member.id === selectedMember.id
-            ? { ...member, first_name: formData.name, role: formData.role }
-            : member
-        )
-      );
+      setMembers(current => current.map(member => member.id === selectedMember.id
+        ? { ...member, first_name: formData.name, role: formData.role }
+        : member));
       toast.success("Member updated successfully");
       setIsEditModalOpen(false);
       await fetchMembers();
@@ -204,15 +215,15 @@ const ScreenRestaurantManagement = () => {
   const handlePasswordSubmit = async () => {
     if (!selectedMember) return;
     const errors: Record<string, string> = {};
-    if (!passwordData.oldPassword) errors.oldPassword = "Old password is required.";
-    if (!passwordData.newPassword) errors.newPassword = "New password is required.";
-    if (!passwordData.confirmPassword) errors.confirmPassword = "Please confirm the new password.";
+    if (!passwordData.oldPassword.trim()) errors.oldPassword = "Old password is required.";
+    if (!passwordData.newPassword.trim()) errors.newPassword = "New password is required.";
+    if (!passwordData.confirmPassword.trim()) errors.confirmPassword = "Please confirm the new password.";
     if (passwordData.newPassword && passwordData.confirmPassword && passwordData.newPassword !== passwordData.confirmPassword) {
       errors.confirmPassword = "Passwords do not match.";
     }
     if (Object.keys(errors).length > 0) {
       setPasswordErrors(errors);
-      toast.error("Please complete the required password fields.");
+      toast.error(errors.oldPassword || errors.newPassword || errors.confirmPassword);
       return;
     }
     setPasswordErrors({});
@@ -267,8 +278,8 @@ const ScreenRestaurantManagement = () => {
             Team Management
           </h2>
 
-          <div className="flex items-center gap-3 w-full sm:w-auto">
-            <div className="relative flex-1 sm:w-64">
+          <div className="flex flex-col items-stretch min-[470px]:flex-row min-[470px]:items-center gap-3 w-full sm:w-auto">
+            <div className="relative min-w-0 flex-1 sm:w-64">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[#0055FE]" size={16} />
               <input
                 type="text"
@@ -280,11 +291,11 @@ const ScreenRestaurantManagement = () => {
             </div>
             <button
               onClick={() => {
-                setFormData({ name: "", email: "", password: "", role: "staff" });
+                setFormData({ name: "", email: "", password: "", passcode: "", role: "staff" });
                 setCreateErrors({ name: "", email: "", password: "" });
                 setIsAddModalOpen(true);
               }}
-              className="h-9 bg-[#0055FE] hover:bg-[#0047D1] text-white px-4 rounded-lg text-sm font-medium flex items-center gap-2 transition-colors shadow-lg shadow-blue-500/20 whitespace-nowrap"
+              className="h-9 bg-[#0055FE] hover:bg-[#0047D1] text-white px-4 rounded-lg text-sm font-medium flex items-center justify-center gap-2 transition-colors shadow-lg shadow-blue-500/20 whitespace-nowrap"
             >
               <Plus size={16} />
               Add Member
@@ -305,7 +316,7 @@ const ScreenRestaurantManagement = () => {
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
               {members.length > 0 ? (
-                members.map((member: any) => (
+                members.filter((member) => hasBar || member.role !== "bartender").map((member: any) => (
                   <tr key={member.id} className="hover:bg-slate-50/50 transition-colors group">
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-3">
@@ -350,7 +361,7 @@ const ScreenRestaurantManagement = () => {
         {/* Mobile Card View */}
         <div className="md:hidden divide-y divide-slate-100 bg-white">
           {members.length > 0 ? (
-            members.map((member: any) => (
+            members.filter((member) => hasBar || member.role !== "bartender").map((member: any) => (
               <div key={member.id} className="p-4 hover:bg-slate-50/50 transition-colors">
                 <div className="flex items-start justify-between mb-3">
                   <div className="flex items-center gap-3">
@@ -468,12 +479,20 @@ const ScreenRestaurantManagement = () => {
               <option value="staff">Staff</option>
               <option value="chef">Chef</option>
               <option value="manager">Manager</option>
+              <option value="cashier">Cashier</option>
+              {hasBar && <option value="bartender">Bartender</option>}
             </select>
           </div>
+          {formData.role === "cashier" && <label className="block text-sm font-medium">
+            Till passcode
+            <input type="password" inputMode="numeric" maxLength={10} autoComplete="new-password"
+              className="mt-1 h-12 w-full rounded-xl border border-slate-200 px-4"
+              value={formData.passcode} onChange={e => setFormData({ ...formData, passcode: e.target.value })} />
+          </label>}
           <button
             type="submit"
             data-testid="submit-btn"
-            disabled={loading}
+            disabled={loading || (formData.role === "cashier" && !/^[0-9]{6,10}$/.test(formData.passcode))}
             className="w-full h-12 mt-2 bg-[#0055FE] hover:bg-[#0047D1] text-white font-medium rounded-xl transition-colors shadow-lg shadow-blue-500/20 disabled:opacity-70 flex items-center justify-center"
           >
             {loading ? "Creating..." : "Create Member"}
@@ -504,8 +523,16 @@ const ScreenRestaurantManagement = () => {
               <option value="staff">Staff</option>
               <option value="chef">Chef</option>
               <option value="manager">Manager</option>
+              <option value="cashier">Cashier</option>
+              {hasBar && <option value="bartender">Bartender</option>}
             </select>
           </div>
+          {formData.role === "cashier" && <label className="block text-sm font-medium">
+            Till passcode
+            <input type="password" inputMode="numeric" maxLength={10} autoComplete="new-password"
+              className="mt-1 h-12 w-full rounded-xl border border-slate-200 px-4"
+              value={formData.passcode} onChange={e => setFormData({ ...formData, passcode: e.target.value })} />
+          </label>}
           <button
             data-testid="submit-btn"
             onClick={handleEditSubmit}
@@ -532,10 +559,10 @@ const ScreenRestaurantManagement = () => {
               value={passwordData.oldPassword}
               onChange={e => {
                 setPasswordData({ ...passwordData, oldPassword: e.target.value });
-                if (passwordErrors.oldPassword) setPasswordErrors({ ...passwordErrors, oldPassword: "" });
+                setPasswordErrors(current => ({ ...current, oldPassword: "" }));
               }}
             />
-            {passwordErrors.oldPassword && <p className="mt-1 text-xs font-medium text-red-600" role="alert">{passwordErrors.oldPassword}</p>}
+            {passwordErrors.oldPassword && <p className="mt-1 text-xs text-red-600" role="alert">{passwordErrors.oldPassword}</p>}
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">New Password <span className="text-red-500">*</span></label>
@@ -548,10 +575,10 @@ const ScreenRestaurantManagement = () => {
               value={passwordData.newPassword}
               onChange={e => {
                 setPasswordData({ ...passwordData, newPassword: e.target.value });
-                if (passwordErrors.newPassword) setPasswordErrors({ ...passwordErrors, newPassword: "" });
+                setPasswordErrors(current => ({ ...current, newPassword: "", confirmPassword: "" }));
               }}
             />
-            {passwordErrors.newPassword && <p className="mt-1 text-xs font-medium text-red-600" role="alert">{passwordErrors.newPassword}</p>}
+            {passwordErrors.newPassword && <p className="mt-1 text-xs text-red-600" role="alert">{passwordErrors.newPassword}</p>}
           </div>
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Confirm Password <span className="text-red-500">*</span></label>
@@ -564,10 +591,10 @@ const ScreenRestaurantManagement = () => {
               value={passwordData.confirmPassword}
               onChange={e => {
                 setPasswordData({ ...passwordData, confirmPassword: e.target.value });
-                if (passwordErrors.confirmPassword) setPasswordErrors({ ...passwordErrors, confirmPassword: "" });
+                setPasswordErrors(current => ({ ...current, confirmPassword: "" }));
               }}
             />
-            {passwordErrors.confirmPassword && <p className="mt-1 text-xs font-medium text-red-600" role="alert">{passwordErrors.confirmPassword}</p>}
+            {passwordErrors.confirmPassword && <p className="mt-1 text-xs text-red-600" role="alert">{passwordErrors.confirmPassword}</p>}
           </div>
           <button
             onClick={handlePasswordSubmit}
