@@ -27,7 +27,9 @@ import {
   X,
   Upload,
   Lock,
-  Video
+  Video,
+  BookOpen,
+  ChefHat
 } from "lucide-react";
 import type { ChartOptions, ScriptableContext } from "chart.js";
 import { Line } from "react-chartjs-2";
@@ -38,6 +40,7 @@ import { OptimizedImage } from "@/components/OptimizedImage";
 import { getStaffLoginPath, STAFF_LOGIN_PATHS } from "@/lib/auth";
 import type { FoodItem } from "@/types";
 import TableServiceItemEditor from "./TableServiceItemEditor";
+import { getInventory, inventoryKey, inventoryPath, moneyText, useInventoryFeature, useInventoryScope, type ItemLink, type Overview } from "./inventory";
 
 
 
@@ -542,6 +545,20 @@ const ScreenRestaurantDashboard = () => {
   const { userRole, isLoading } = useRole();
   const { response } = useContext(WebSocketContext);
   const canManageMenu = userRole === "owner" || userRole === "manager";
+  const stockPortal = tableService ? "ts" : "qr";
+  const { scope: stockScope } = useInventoryScope(stockPortal);
+  const stockFeature = useInventoryFeature(stockScope, canManageMenu);
+  const hasStock = canManageMenu && stockFeature.data?.enabled === true;
+  const inventoryUrl = inventoryPath(stockPortal, userRole);
+  const { data: stock } = useQuery({
+    queryKey: [...inventoryKey(stockScope), "overview"], queryFn: ({ signal }) => getInventory<Overview>(stockScope, "overview", signal),
+    enabled: hasStock, staleTime: 60000, refetchInterval: 60000, retry: false,
+  });
+  const { data: recipeLinks } = useQuery({
+    queryKey: [...inventoryKey(stockScope), "untracked-items"], queryFn: ({ signal }) => getInventory<ItemLink[]>(stockScope, "untracked-items", signal),
+    enabled: hasStock, staleTime: 60000, retry: false,
+  });
+  const needsRecipe = useMemo(() => new Set(recipeLinks?.filter((item) => !item.linked && item.tracked).map((item) => item.id)), [recipeLinks]);
   const { data: restaurantSettings } = useQuery<{ has_bar?: boolean; ordering_mode?: string; service_stations?: { id: string; label: string }[] }>({
     queryKey: ["restaurant-catalog-settings", restaurantId, userRole],
     enabled: canManageMenu && !isLoading,
@@ -1040,6 +1057,7 @@ const ScreenRestaurantDashboard = () => {
             )}
           </div>
           <p className="min-w-0 truncate text-xs font-medium text-slate-900">{item.item_name}</p>
+          {needsRecipe.has(Number(item.id)) && <Link to={`${inventoryUrl.replace(/inventory$/, "recipes")}?itemId=${item.id}`} className="shrink-0 rounded-[6px] border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 hover:bg-amber-100" title="Stock does not go down when this is sold">Needs recipe</Link>}
         </div>
       </td>
       <td className="px-4 py-3 text-xs text-slate-500">
@@ -1194,6 +1212,13 @@ const ScreenRestaurantDashboard = () => {
             <MetricCard title="Team Members" value={hasDailyStats ? teamMembersCount : "—"} subtext="Active staff" icon={Users} />
             <MetricCard title="Reservations" value={reservationsToday ?? "—"} subtext="Booked today" icon={Calendar} />
           </div>
+          {stock?.today && stock.accuracy && (
+            <Link to={inventoryUrl} aria-label="Stock today, open Inventory" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <MetricCard title="Cost of Sales" value={moneyText(stock.today.costOfSales, stock.currency)} subtext="Stock used by paid orders today" icon={ChefHat} />
+              <MetricCard title="Waste" value={moneyText(stock.today.wasteCost, stock.currency)} subtext="Recorded today" icon={Trash2} />
+              <MetricCard title="Recipe Coverage" value={stock.accuracy.coverage.percent == null ? "—" : `${stock.accuracy.coverage.percent}%`} subtext={`Paid items with a recipe. Aim for ${stock.accuracy.target}%`} icon={BookOpen} />
+            </Link>
+          )}
         </div>
       )}
 

@@ -5,6 +5,7 @@ import { Building2, DollarSign, Eye, Globe, MapPin, PauseCircle, TrendingUp, Use
 
 import axiosInstance from "../../lib/axios";
 import { getRegionConfig, normalizeRegionCode, type RegionCode } from "@/config/regionConfig";
+import { useDisplayCurrency } from "@/lib/useDisplayCurrency";
 
 interface RegisteredRestaurant {
   id: string;
@@ -59,6 +60,7 @@ const packageClass = (value: string) => {
 const statusClass = (status: string) => status === "active" ? "bg-[#ECFDF5] text-[#059669]" : status === "on_hold" ? "bg-[#FFFBEB] text-[#D97706]" : "bg-[#FEF2F2] text-[#DC2626]";
 
 const ScreenSuperAdminDashboard = () => {
+  const { display } = useDisplayCurrency();
   const [country, setCountry] = useState<CountryFilter>("all");
   const [city, setCity] = useState("all");
   const [selected, setSelected] = useState<RegisteredRestaurant | null>(null);
@@ -87,7 +89,9 @@ const ScreenSuperAdminDashboard = () => {
     for (const row of active) {
       if (!row.amount || row.frequency==="one_time") continue;
       const months=row.frequency==="annual"?12:row.frequency==="quarterly"?3:1;
-      totals.set(row.currency,(totals.get(row.currency)??0)+row.amount/months);
+      // Shown in the chosen display currency. Without a rate it stays in its own currency.
+      const shown = display(row.amount / months, row.currency);
+      totals.set(shown.currency, (totals.get(shown.currency) ?? 0) + shown.amount);
     }
     return {
       total: filteredRestaurants.length,
@@ -97,7 +101,7 @@ const ScreenSuperAdminDashboard = () => {
       countries: new Set(filteredRestaurants.map((r) => r.region || r.country)).size,
       newThisMonth: filteredRestaurants.filter((r) => new Date(r.createdAt) >= monthStart).length,
     };
-  }, [filteredRestaurants]);
+  }, [filteredRestaurants, display]);
 
   const chartData = useMemo(() => {
     const now = new Date();
@@ -204,7 +208,7 @@ function RestaurantCard({ restaurant, onView }: { restaurant: RegisteredRestaura
 }
 
 function RestaurantDrawer({ restaurant, onClose }: { restaurant: RegisteredRestaurant; onClose: () => void }) {
-  return <div className="fixed inset-0 z-[65] flex justify-end bg-slate-950/40 backdrop-blur-sm"><aside className="h-full w-full max-w-xs overflow-y-auto bg-white shadow-2xl"><div className="flex items-start justify-between border-b border-slate-100 p-5"><div><h3 className="text-lg font-bold text-slate-900">{restaurant.name}</h3><p className="mt-1 flex items-center gap-1 text-xs text-slate-500"><MapPin size={13} />{restaurant.location || restaurant.city}</p></div><button onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={16} /></button></div><div className="space-y-5 p-5"><div className="flex gap-2"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${packageClass(restaurant.package)}`}>{restaurant.package}</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusClass(restaurant.status)}`}>{restaurant.status === "on_hold" ? "On Hold" : restaurant.status}</span></div><section><p className="mb-3 text-[11px] font-bold uppercase tracking-wide text-slate-400">Metrics</p><Detail label="Billing amount" value={restaurant.currency+" "+restaurant.amount.toFixed(2)} /><Detail label="Frequency" value={restaurant.frequency.replace("_"," ")} /><Detail label="Configured tables" value={restaurant.tableCount.toLocaleString()} /><Detail label="QR Codes Assigned" value={restaurant.qrCodes.toLocaleString()} /></section><section><p className="mb-3 text-[11px] font-bold uppercase tracking-wide text-slate-400">Details</p><Detail label="Member Since" value={format(new Date(restaurant.createdAt), "dd MMM yyyy")} /><Detail label="Country" value={`${flag(restaurant.region || restaurant.country)} ${restaurant.region || restaurant.country}`} /><Detail label="Payment Processor" value={restaurant.paymentProcessor || "—"} /></section></div></aside></div>;
+  return <div className="fixed inset-0 z-[65] flex justify-end bg-slate-950/40 backdrop-blur-sm"><aside className="h-full w-full max-w-xs overflow-y-auto bg-white shadow-2xl"><div className="flex items-start justify-between border-b border-slate-100 p-5"><div><h3 className="text-lg font-bold text-slate-900">{restaurant.name}</h3><p className="mt-1 flex items-center gap-1 text-xs text-slate-500"><MapPin size={13} />{restaurant.location || restaurant.city}</p></div><button onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100"><X size={16} /></button></div><div className="space-y-5 p-5"><div className="flex gap-2"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${packageClass(restaurant.package)}`}>{restaurant.package}</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusClass(restaurant.status)}`}>{restaurant.status === "on_hold" ? "On Hold" : restaurant.status}</span></div><section><p className="mb-3 text-[11px] font-bold uppercase tracking-wide text-slate-400">Metrics</p><Detail label="Billing amount" value={`${restaurant.currency} ${restaurant.amount.toFixed(2)}`} /><Detail label="Frequency" value={restaurant.frequency.replace("_"," ")} /><Detail label="Configured tables" value={restaurant.tableCount.toLocaleString()} /><Detail label="QR Codes Assigned" value={restaurant.qrCodes.toLocaleString()} /></section><section><p className="mb-3 text-[11px] font-bold uppercase tracking-wide text-slate-400">Details</p><Detail label="Member Since" value={format(new Date(restaurant.createdAt), "dd MMM yyyy")} /><Detail label="Country" value={`${flag(restaurant.region || restaurant.country)} ${restaurant.region || restaurant.country}`} /><Detail label="Payment Processor" value={restaurant.paymentProcessor || "—"} /></section></div></aside></div>;
 }
 
 function Detail({ label, value }: { label: string; value: string }) {

@@ -10,12 +10,15 @@ from rest_framework import serializers
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import UserRateThrottle
 from rest_framework.views import APIView
 
 from accounts.constants import WORKING_STAFF_ACTIONS
 from accounts.models import ChefStaff
 from item.models import Item
 from .models import Restaurant
+from .inventory_email import email_ready, send_digest_if_due
+from .inventory_photos import generate_photo, image_ready
 from .inventory_access import (
     ALERT_TYPES, DEFAULTS, NOT_IN_PLAN, Tracking, day_start, entitled, module_active, sync_tracking, zone_for,
 )
@@ -370,6 +373,79 @@ def can_correct(entry):
     return scoped.filter(Q(status='cancelled') | Q(paid_amount__lt=F('total'))).exists()
 
 
+def expiry_rows(batches, config, manager, now):
+    rows = [batch_data(batch, config, manager, now) for batch in batches]
+    rows.sort(key=lambda item: (item['remainingDays'] is None, item['remainingDays'] or 0, item['purchaseDate'], str(item['id'])))
+    seen = set()
+    for row in rows:
+        row['useFirst'] = row['status'] != 'Used up' and row['materialId'] not in seen
+        if row['useFirst']:
+            seen.add(row['materialId'])
+    return rows
+
+
+def stock_alerts(restaurant, policy, manager, materials, minimums, batches, reserved, unpaid):
+    """Current problems, newest state only. Nothing is raised before tracking starts."""
+    if policy.tracking_status != Tracking.ACTIVE:
+        return []
+    wanted, alerts = set({**DEFAULTS, **policy.config}['alertTypes']) | {'negative_stock'}, []
+
+    def add(kind, key, title, message, suggestion, material=None, active=True, **extra):
+        since = set_alert_state(restaurant, key, kind if active else 'normal')
+        if active and kind in wanted:
+            alerts.append({'id': f'{kind}:{key}', 'type': kind, 'title': title, 'message': message, 'suggestion': suggestion,
+                           'materialId': material.pk if material else None, 'since': since, **extra})
+
+    counts = latest_counts(materials)
+    for material in materials:
+        held = reserved.get(material.pk, ZERO)
+        amounts = {'unit': material.unit, 'currentQuantity': number(material.stock_quantity),
+                   'minimumQuantity': number(minimums[material.pk]), 'reservedQuantity': number(held)}
+        state = material_state(material.stock_quantity - held, minimums[material.pk])
+        negative = material.stock_quantity < 0
+        add('negative_stock', f'negative:{material.pk}', 'Negative stock', material.name,
+            'Check for a missing delivery, a wrong recipe amount or a skipped count.', material, negative, **amounts)
+        add(state if state != 'normal' else 'low_stock', f'material:{material.pk}',
+            'Out of stock' if state == 'out_of_stock' else 'Low stock', material.name,
+            'Open orders need this stock. Review it and reorder.' if held else 'Review stock and reorder.',
+            material, state != 'normal' and not negative, **amounts)
+        count = counts.get(material.pk)
+        add('high_variance', f'variance:{material.pk}', 'High variance', material.name,
+            'Counted stock differs from expected stock. Look for unrecorded waste or a wrong recipe amount.',
+            material, bool(count and count.high), unit=material.unit,
+            variance=number(count.variance) if count else None, variancePercent=number(count.variance_percent) if count else None)
+        add('count_due', f'count:{material.pk}', 'Count due', material.name,
+            'Count this material today.' if material.count_frequency == 'daily' else 'This material is due its weekly count.',
+            material, count_due(material, restaurant), unit=material.unit)
+    by_id = {material.pk: material for material in materials}
+    for row in batches:
+        state = row['status']
+        kind = 'expired' if state == 'Expired' else 'expiring'
+        add(kind, f"batch:{row['id']}", state, row['material'],
+            'Review this batch before use.' if state == 'Expired' else 'Use this batch first.', by_id[row['materialId']],
+            state in ('Expired', 'Use soon', 'Watch'), batchNumber=row['batchNumber'])
+    if manager:
+        for dish in missing_recipes(restaurant, policy):
+            add('needs_recipe', f"recipe:{dish['menuItemId']}", 'Needs recipe', dish['item'],
+                'It was sold but stock was not reduced. Add its recipe or mark it as not tracked.', menuItemId=dish['menuItemId'])
+        waiting = [row for row in unpaid if not row[2]]
+        add('unpaid_orders', 'unpaid', 'Unpaid orders', f'{len(waiting)} unpaid orders need a decision',
+            'Choose whether each order was served or never cooked.', active=bool(waiting))
+    priority = ['negative_stock', 'out_of_stock', 'low_stock', 'expired', 'unpaid_orders', 'needs_recipe', 'high_variance',
+                'expiring', 'count_due']
+    return sorted(alerts, key=lambda alert: priority.index(alert['type']))
+
+
+def restaurant_alerts(restaurant, policy):
+    """Everything a manager would see in Stock alerts right now."""
+    config = {**DEFAULTS, **policy.config}
+    materials = list(material_rows(restaurant).order_by('category__name', 'name'))
+    unpaid = unpaid_orders(restaurant, policy)
+    batches = InventoryBatch.objects.filter(material__in=materials, quantity_remaining__gt=0).select_related('material')
+    return stock_alerts(restaurant, policy, True, materials, minimums_for(restaurant, config, materials),
+                        expiry_rows(batches, config, True, timezone.now()), reserved_stock(restaurant, policy, unpaid), unpaid)
+
+
 class InventoryView(APIView):
     permission_classes = [IsAuthenticated]
     resource = ''
@@ -447,67 +523,6 @@ class InventoryView(APIView):
             'material__category', 'batch__purchase_line', 'actor', 'deduction',
         )
 
-    def expiry_rows(self, batches, now):
-        rows = [batch_data(batch, self.config, self.manager, now) for batch in batches]
-        rows.sort(key=lambda item: (item['remainingDays'] is None, item['remainingDays'] or 0, item['purchaseDate'], str(item['id'])))
-        seen = set()
-        for row in rows:
-            row['useFirst'] = row['status'] != 'Used up' and row['materialId'] not in seen
-            if row['useFirst']:
-                seen.add(row['materialId'])
-        return rows
-
-    def alerts(self, materials, minimums, batches, reserved, unpaid):
-        """Current problems, newest state only. Nothing is raised before tracking starts."""
-        if not self.tracking:
-            return []
-        wanted, alerts = set(self.config['alertTypes']) | {'negative_stock'}, []
-
-        def add(kind, key, title, message, suggestion, material=None, active=True, **extra):
-            since = set_alert_state(self.restaurant, key, kind if active else 'normal')
-            if active and kind in wanted:
-                alerts.append({'id': f'{kind}:{key}', 'type': kind, 'title': title, 'message': message, 'suggestion': suggestion,
-                               'materialId': material.pk if material else None, 'since': since, **extra})
-
-        counts = latest_counts(materials)
-        for material in materials:
-            held = reserved.get(material.pk, ZERO)
-            amounts = {'unit': material.unit, 'currentQuantity': number(material.stock_quantity),
-                       'minimumQuantity': number(minimums[material.pk]), 'reservedQuantity': number(held)}
-            state = material_state(material.stock_quantity - held, minimums[material.pk])
-            negative = material.stock_quantity < 0
-            add('negative_stock', f'negative:{material.pk}', 'Negative stock', material.name,
-                'Check for a missing delivery, a wrong recipe amount or a skipped count.', material, negative, **amounts)
-            add(state if state != 'normal' else 'low_stock', f'material:{material.pk}',
-                'Out of stock' if state == 'out_of_stock' else 'Low stock', material.name,
-                'Open orders need this stock. Review it and reorder.' if held else 'Review stock and reorder.',
-                material, state != 'normal' and not negative, **amounts)
-            count = counts.get(material.pk)
-            add('high_variance', f'variance:{material.pk}', 'High variance', material.name,
-                'Counted stock differs from expected stock. Look for unrecorded waste or a wrong recipe amount.',
-                material, bool(count and count.high), unit=material.unit,
-                variance=number(count.variance) if count else None, variancePercent=number(count.variance_percent) if count else None)
-            add('count_due', f'count:{material.pk}', 'Count due', material.name,
-                'Count this material today.' if material.count_frequency == 'daily' else 'This material is due its weekly count.',
-                material, count_due(material, self.restaurant), unit=material.unit)
-        by_id = {material.pk: material for material in materials}
-        for row in batches:
-            state = row['status']
-            kind = 'expired' if state == 'Expired' else 'expiring'
-            add(kind, f"batch:{row['id']}", state, row['material'],
-                'Review this batch before use.' if state == 'Expired' else 'Use this batch first.', by_id[row['materialId']],
-                state in ('Expired', 'Use soon', 'Watch'), batchNumber=row['batchNumber'])
-        if self.manager:
-            for dish in missing_recipes(self.restaurant, self.policy):
-                add('needs_recipe', f"recipe:{dish['menuItemId']}", 'Needs recipe', dish['item'],
-                    'It was sold but stock was not reduced. Add its recipe or mark it as not tracked.', menuItemId=dish['menuItemId'])
-            waiting = [row for row in unpaid if not row[2]]
-            add('unpaid_orders', 'unpaid', 'Unpaid orders', f'{len(waiting)} unpaid orders need a decision',
-                'Choose whether each order was served or never cooked.', active=bool(waiting))
-        priority = ['negative_stock', 'out_of_stock', 'low_stock', 'expired', 'unpaid_orders', 'needs_recipe', 'high_variance',
-                    'expiring', 'count_due']
-        return sorted(alerts, key=lambda alert: priority.index(alert['type']))
-
     def get(self, request, record_id=None):
         if self.resource == 'feature':
             active = module_active(self.restaurant)
@@ -516,7 +531,7 @@ class InventoryView(APIView):
                              'tracking': tracking_data(self.restaurant, self.policy) if active else None},
                             headers={'Cache-Control': 'no-store'})
         if self.resource == 'image-generation':
-            return Response({'enabled': False})
+            return Response({'enabled': image_ready()}, headers={'Cache-Control': 'no-store'})
         if self.resource == 'settings':
             return Response(self.settings_data())
         if self.resource == 'setup':
@@ -550,7 +565,7 @@ class InventoryView(APIView):
             return self.get_report()
         now = timezone.now()
         if self.resource in {'expiry', 'batches'}:
-            return Response(self.expiry_rows(self.batches(), now))
+            return Response(expiry_rows(self.batches(), self.config, self.manager, now))
         if self.resource == 'materials' and record_id:
             material = self.get_material(record_id)
             batches = InventoryBatch.objects.filter(material=material).select_related('material')
@@ -558,7 +573,7 @@ class InventoryView(APIView):
             minimum = minimums_for(self.restaurant, self.config, [material])[material.pk]
             held = reserved_stock(self.restaurant, self.policy).get(material.pk, ZERO)
             return Response({**self.full_material(material, minimum, held), 'counts': [count_data(row) for row in material.counts.select_related(
-                                 'material', 'actor')[:20]], 'batches': self.expiry_rows(batches, now),
+                                 'material', 'actor')[:20]], 'batches': expiry_rows(batches, self.config, self.manager, now),
                              'movements': [movement_data(entry, self.manager) for entry in history]})
         archived = request.query_params.get('archived') == 'true' and self.manager and self.resource == 'materials'
         if self.resource == 'overview' and self.manager and self.tracking:
@@ -580,8 +595,10 @@ class InventoryView(APIView):
         if self.resource == 'materials':
             return Response(rows)
         batches = list(self.batches())
-        batch_rows = self.expiry_rows(batches, now)
-        alerts = self.alerts(materials, minimums, batch_rows, reserved, unpaid)
+        batch_rows = expiry_rows(batches, self.config, self.manager, now)
+        alerts = stock_alerts(self.restaurant, self.policy, self.manager, materials, minimums, batch_rows, reserved, unpaid)
+        # No scheduler is needed while someone uses the app. The stations and the bell ask for alerts all day.
+        send_digest_if_due(self.restaurant, self.policy)
         if self.resource == 'alerts':
             return Response(alerts, headers={'Cache-Control': 'no-store'})
         if self.resource != 'overview':
@@ -608,6 +625,7 @@ class InventoryView(APIView):
         data = material_data(material, minimum, reserved)
         count = count or latest_counts([material]).get(material.pk)
         data['accuracy'] = accuracy_status(material, count, self.restaurant) if self.tracking else None
+        data['countDue'] = count_due(material, self.restaurant)
         if self.manager:
             data['unitCost'] = number(material.unit_cost)
         return data
@@ -634,7 +652,9 @@ class InventoryView(APIView):
         country = self.restaurant.country.strip().upper() or self.restaurant.region
         tax_label = {'UAE': 'TRN', 'UNITED ARAB EMIRATES': 'TRN', 'UK': 'VAT number', 'GB': 'VAT number',
                      'IE': 'VAT number', 'IRELAND': 'VAT number', 'GH': 'TIN', 'GHANA': 'TIN'}.get(country, 'Tax registration number')
-        return {**self.config, 'enabled': self.policy.enabled, 'currency': self.restaurant.currency, 'taxLabel': tax_label, 'emailStatus': 'not_connected',
+        return {**self.config, 'enabled': self.policy.enabled, 'currency': self.restaurant.currency, 'taxLabel': tax_label,
+                'emailStatus': 'connected' if email_ready() else 'not_connected',
+                'digestSentOn': self.policy.digest_sent_on,
                 'categories': [category_data(item) for item in InventoryCategory.objects.filter(restaurant=self.restaurant)]}
 
     def get_recipes(self):
@@ -656,8 +676,6 @@ class InventoryView(APIView):
     @transaction.atomic
     def post(self, request, record_id=None):
         resource = self.resource
-        if resource == 'image-generation':
-            return Response({'detail': 'Material image generation is not configured.'}, status=503)
         if resource == 'categories':
             return self.save_category()
         if resource == 'suppliers':
@@ -1042,7 +1060,7 @@ class InventoryView(APIView):
                     batches = batches.filter(expiry_date__gte=start)
                 if end:
                     batches = batches.filter(expiry_date__lte=end)
-                return Response(self.expiry_rows(batches[:5000], timezone.now()))
+                return Response(expiry_rows(batches[:5000], self.config, True, timezone.now()))
             materials = list(materials.order_by('category__name', 'name'))
             minimums = minimums_for(self.restaurant, self.config, materials)
             values, expiring = defaultdict(Decimal), defaultdict(Decimal)
@@ -1108,3 +1126,28 @@ class InventoryView(APIView):
                  'sold': number(-used[key][Type.SALE]), 'waste': number(-used[key][Type.WASTE]),
                  'otherUse': number(-sum((used[key][kind] for kind in (Type.USE, Type.COMP, Type.REFIRE, Type.WRITE_OFF)), ZERO))}
                 for key, row in sorted(found.items(), key=lambda pair: (-pair[1]['high'], pair[1]['total']))]
+
+
+class PhotoThrottle(UserRateThrottle):
+    """Every photo costs money at the provider."""
+    scope = 'inventory-photo'
+    rate = '40/day'
+
+
+class PhotoInput(serializers.Serializer):
+    kind = serializers.ChoiceField(choices=['recipe', 'material'], default='material')
+    name = text(120)
+    detail = text(300, required=False, default='', allow_blank=True)
+
+
+class PhotoView(InventoryView):
+    """Separate from the other actions so a slow photo never holds a database transaction open."""
+    resource = 'image-generation'
+    http_method_names = ['get', 'post', 'options']
+
+    def get_throttles(self):
+        return [PhotoThrottle()] if self.request.method == 'POST' and image_ready() else []
+
+    def post(self, request, record_id=None):
+        data = validate(PhotoInput, request.data)
+        return Response({'image': generate_photo(data['kind'], data['name'], data['detail'])}, status=201)

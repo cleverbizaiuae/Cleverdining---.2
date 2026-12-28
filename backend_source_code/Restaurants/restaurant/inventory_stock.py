@@ -254,6 +254,8 @@ def line_movement(line):
     """Movement type and reason of an order line, based on why it was free."""
     reason = getattr(line, 'complimentary_reason', '')
     if not reason:
+        if not line.price and line.item and line.item.price > 0:
+            return Type.COMP, '100% discount'
         return Type.SALE, 'Order paid'
     lowered = reason.lower()
     if 'staff meal' in lowered:

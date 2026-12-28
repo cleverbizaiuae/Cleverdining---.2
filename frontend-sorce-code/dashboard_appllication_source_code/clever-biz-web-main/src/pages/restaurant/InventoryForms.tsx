@@ -7,7 +7,7 @@ import {
   type Category, type ItemLink, type Material, type PrepRecipe, type Purchase, type Supplier,
 } from "./inventory";
 import {
-  areaClass, buttonClass, CategoryTabs, DialogFooter, Field, inputClass, linkClass, Modal, Muted, Notice, Panel, secondaryClass, useInventoryTools,
+  areaClass, buttonClass, CategoryTabs, DialogFooter, Field, GeneratePhoto, inputClass, linkClass, Modal, Muted, Notice, Panel, secondaryClass, useInventoryTools,
 } from "./InventoryUi";
 
 type Close = { onClose: () => void };
@@ -152,9 +152,12 @@ export function CountDialog({ material, tracking, onClose }: Close & { material:
 }
 
 /** Count many materials in one sitting. A blank line is not counted, which is not the same as zero. */
-export function CountSheet({ title, materials, reason, onClose }: Close & { title: string; materials: Material[]; reason: string }) {
+export function CountSheet({ title, materials, reason, quick = false, onClose }: Close & { title: string; materials: Material[]; reason: string; quick?: boolean }) {
   const { busy, problem, save } = useInventoryTools();
+  const due = materials.filter((entry) => entry.countDue).length;
+  const [dueOnly, setDueOnly] = useState(quick && due > 0);
   const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const listed = dueOnly ? materials.filter((entry) => entry.countDue || amounts[entry.id]) : materials;
   const entered = materials.filter((entry) => (amounts[entry.id] ?? "") !== "");
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -168,7 +171,9 @@ export function CountSheet({ title, materials, reason, onClose }: Close & { titl
   return <Modal title={title} size="wide" busy={busy} problem={problem} onClose={onClose}>
     <form onSubmit={submit} className="space-y-4">
       <p className="text-sm text-slate-600">Enter what is on the shelf now. Enter 0 if there is none. Lines left blank are not counted.</p>
-      <div className="divide-y divide-slate-100">{materials.map((material) => <label key={material.id} className="grid grid-cols-[minmax(0,1fr)_minmax(120px,180px)] items-center gap-3 py-2.5 text-sm">
+      {quick && due > 0 && <CategoryTabs label="Materials to count" value={dueOnly ? "due" : "all"} onChange={(id) => setDueOnly(id === "due")}
+        options={[{ id: "due", name: `Due now (${due})` }, { id: "all", name: `All materials (${materials.length})` }]} />}
+      <div className="divide-y divide-slate-100">{listed.map((material) => <label key={material.id} className="grid grid-cols-[minmax(0,1fr)_minmax(120px,180px)] items-center gap-3 py-2.5 text-sm">
         <span className="min-w-0"><span className="block font-medium text-slate-900 [overflow-wrap:anywhere]">{material.name}</span>
           <span className="text-xs text-slate-500">Recorded {quantityText(material.stockQuantity)} {material.unit}</span></span>
         <span className="flex items-center gap-2"><input type="number" min="0" step="0.001" className={inputClass} aria-label={`Counted ${material.name} in ${material.unit}`}
@@ -185,6 +190,7 @@ export function MaterialDialog({ material, categories, onClose }: Close & { mate
   const [unit, setUnit] = useState<string>(material?.unit ?? "kg");
   const [image, setImage] = useState(material?.image ?? "");
   const [photoProblem, setPhotoProblem] = useState("");
+  const nameInput = useRef<HTMLInputElement>(null);
   const suppliers = useQuery({ queryKey: [...inventoryKey(scope), "suppliers"], queryFn: ({ signal }) => getInventory<Supplier[]>(scope, "suppliers", signal), staleTime: 60000 });
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -201,7 +207,7 @@ export function MaterialDialog({ material, categories, onClose }: Close & { mate
   return <Modal title={material ? "Edit material" : "Add material"} size="wide" busy={busy} problem={problem} onClose={onClose}>
     {!categories.length && <Notice tone="warn">Add a category in Settings before adding a material.</Notice>}
     <form onSubmit={submit} className="grid gap-5 p-1 sm:grid-cols-2">
-      <Field label="Material name" wide><input name="name" required maxLength={120} defaultValue={material?.name} className={inputClass} /></Field>
+      <Field label="Material name" wide><input ref={nameInput} name="name" required maxLength={120} defaultValue={material?.name} className={inputClass} /></Field>
       <Field label="Category"><select name="categoryId" required defaultValue={material?.categoryId} className={inputClass}>{categories.map((entry) => <option key={entry.id} value={entry.id}>{entry.name}</option>)}</select></Field>
       <Field label="Unit"><select value={unit} onChange={(event) => setUnit(event.target.value)} className={inputClass}>{units.map((entry) => <option key={entry}>{entry}</option>)}</select></Field>
       <Field label="Minimum stock"><input name="minimumQuantity" type="number" min="0" step="0.001" defaultValue={material ? Number(material.minimumQuantity) : 0} className={inputClass} /></Field>
@@ -223,6 +229,7 @@ export function MaterialDialog({ material, categories, onClose }: Close & { mate
         setPhotoProblem("");
         readPhoto(file).then(setImage, (failure) => setPhotoProblem(errorText(failure)));
       }} /></Field>
+      <GeneratePhoto scope={scope} kind="material" describe={() => ({ name: nameInput.current?.value ?? "" })} onImage={setImage} onProblem={setPhotoProblem} />
       {photoProblem && <div className="sm:col-span-2"><Notice>{photoProblem}</Notice></div>}
       {image && <div className="sm:col-span-2"><img src={image} alt="Material preview" className="h-20 w-20 rounded-[6px] border border-slate-200 object-cover" />
         <button type="button" className={`mt-2 text-sm ${linkClass}`} onClick={() => setImage("")}>Remove photo</button></div>}

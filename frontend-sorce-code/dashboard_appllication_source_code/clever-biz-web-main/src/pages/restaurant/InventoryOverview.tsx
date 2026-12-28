@@ -4,22 +4,22 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, Boxes, CalendarDays, Check, ChefHat, CircleDollarSign, ClipboardCheck, ClipboardList, Clock3, CookingPot, Package, PackagePlus, Truck } from "lucide-react";
 import { errorText } from "./tableService";
 import {
-  dateText, getInventory, inventoryKey, moneyText, quantityText,
+  alertPath, criticalAlerts, dateText, getInventory, inventoryKey, moneyText, quantityText,
   type AccuracySummary, type Alert, type Batch, type ItemLink, type NeedsRecipe, type Overview, type Purchase, type Tracking, type UnpaidOrder,
 } from "./inventory";
 import { buttonClass, linkClass, MetricCard, Modal, Muted, Notice, Panel, Pill, secondaryClass, smallClass, useInventoryTools } from "./InventoryUi";
 
-const critical = ["negative_stock", "out_of_stock", "expired", "unpaid_orders"];
 const pageSize = 5;
 
-function AlertRow({ alert, onOpen }: { alert: Alert; onOpen: (materialId: string) => void }) {
-  const bad = critical.includes(alert.type);
+function AlertRow({ alert, onOpen, inventoryUrl }: { alert: Alert; onOpen: (materialId: string) => void; inventoryUrl: string }) {
+  const bad = criticalAlerts.includes(alert.type);
   const { materialId } = alert;
   return <article className="inventory-alert-row">
     <span className="inventory-alert-dot" data-critical={bad} aria-hidden="true" />
     <div className="min-w-0 flex-1">
       <div className="flex flex-wrap items-center gap-2">
-        <p className="text-base font-medium text-slate-900">{materialId ? <button type="button" className="text-left text-[length:inherit]! hover:text-[#0055FE]" onClick={() => onOpen(materialId)}>{alert.message}</button> : alert.message}</p>
+        <p className="text-base font-medium text-slate-900">{materialId ? <button type="button" className="text-left text-[length:inherit]! hover:text-[#0055FE]" onClick={() => onOpen(materialId)}>{alert.message}</button>
+          : alert.menuItemId ? <Link className="hover:text-[#0055FE]" to={alertPath(alert, inventoryUrl)}>{alert.message}</Link> : alert.message}</p>
         <span className="px-2 text-xs/[18px] font-medium text-slate-700">{alert.title}</span>
       </div>
       {alert.currentQuantity != null && <p className="text-xs/[18px] font-medium text-slate-600">Current: {quantityText(alert.currentQuantity)} {alert.unit} · Minimum: {quantityText(alert.minimumQuantity)} {alert.unit}
@@ -123,6 +123,7 @@ export function SetupPanel({ tracking, onAddMaterial, onCount, onItems, recipesU
 export function TrackingNotices({ tracking }: { tracking: Tracking }) {
   const last = tracking.pauses?.find((pause) => pause.to);
   return <>
+    {tracking.trialEndsOn && <Notice tone="warn"><strong>Free trial until {dateText(tracking.trialEndsOn)}.</strong> After that Inventory and Recipes switch off. Your stock records are kept.</Notice>}
     {tracking.status === "not_started" && <Notice tone="warn"><strong>Stock tracking not started.</strong> Orders do not change stock yet.</Notice>}
     {tracking.status === "paused" && <Notice tone="warn"><strong>Stock is not tracked since {dateText(tracking.pausedAt, true)}.</strong> Count every material to resume.</Notice>}
     {tracking.status === "active" && last && <Notice tone="warn">Stock was not tracked from {dateText(last.from, true)} to {dateText(last.to, true)}. Sales in that time are not in your stock reports.</Notice>}
@@ -153,7 +154,7 @@ function NeedsRecipePanel({ rows, onItems, recipesUrl }: { rows: NeedsRecipe[]; 
   return <Panel title="Needs recipe" action={<div className="flex gap-2"><button type="button" className={smallClass} onClick={onItems}>Review items</button><Link className={smallClass} to={recipesUrl}>Open Recipes</Link></div>}>
     <p className="mb-3 text-sm text-slate-600">Stock did not go down for these paid items. Add a complete recipe, then count the materials they use.</p>
     <div className="divide-y divide-slate-100">{rows.map((row) => <div key={row.menuItemId ?? row.item} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
-      <span className="font-medium text-slate-900">{row.item}</span>
+      {row.menuItemId ? <Link className="font-medium text-slate-900 hover:text-[#0055FE]" to={`${recipesUrl}?itemId=${row.menuItemId}`}>{row.item}</Link> : <span className="font-medium text-slate-900">{row.item}</span>}
       <span className="text-slate-500">{row.sold} sold since {dateText(row.since)}{row.missingIngredients.length > 0 && ` · Not linked: ${row.missingIngredients.join(", ")}`}</span>
     </div>)}</div>
   </Panel>;
@@ -214,7 +215,7 @@ export function OverviewTab({ data, onAction, onMaterial, recipesUrl }: {
       <MetricCard label="Expiring soon" value={summary.expiring} icon={Clock3} />
       <MetricCard label="Expired" value={summary.expired} icon={CalendarDays} />
       {manager && <MetricCard label="Value at risk" value={money("valueAtRisk")} icon={CircleDollarSign} />}
-      {manager && today && <MetricCard label="Cost of sales today" value={moneyText(today.costOfSales as string, currency)} icon={ChefHat} />}
+      {manager && today && <MetricCard label="Cost of sales today" value={moneyText(today.costOfSales, currency)} icon={ChefHat} />}
     </section>
     {manager && Boolean(data.unpaidOrders?.length) && <UnpaidPanel orders={data.unpaidOrders ?? []} />}
     <section className="grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(320px,.8fr)]">
@@ -224,7 +225,7 @@ export function OverviewTab({ data, onAction, onMaterial, recipesUrl }: {
           <button type="button" className={smallClass} disabled={!start} onClick={() => setOffset(start - pageSize)}>Previous</button>
           <button type="button" className={smallClass} disabled={start + pageSize >= alerts.length} onClick={() => setOffset(start + pageSize)}>Next</button>
         </div>}>
-          <div className="divide-y divide-slate-100">{alerts.slice(start, start + pageSize).map((alert) => <AlertRow key={alert.id} alert={alert} onOpen={onMaterial} />)}</div>
+          <div className="divide-y divide-slate-100">{alerts.slice(start, start + pageSize).map((alert) => <AlertRow key={alert.id} alert={alert} onOpen={onMaterial} inventoryUrl={recipesUrl.replace(/recipes$/, "inventory")} />)}</div>
           {!alerts.length && <Muted>{active ? "No current stock alerts." : "Alerts begin when stock tracking starts."}</Muted>}
         </Panel>
         {manager && Boolean(data.needsRecipe?.length) && <NeedsRecipePanel rows={data.needsRecipe ?? []} onItems={() => onAction("items")} recipesUrl={recipesUrl} />}

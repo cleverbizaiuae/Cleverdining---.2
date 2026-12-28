@@ -58,8 +58,22 @@ def licence_active(restaurant):
     return restaurant.subscription_end is None or timezone.now() < restaurant.subscription_end
 
 
+def trial_active(restaurant):
+    end = settings_for(restaurant).trial_ends_on
+    return end is not None and restaurant.service_date() <= end
+
+
+def module_end(restaurant):
+    """The moment the module stops by itself, or None when it has no end."""
+    ends = [licence_end(restaurant)]
+    trial = settings_for(restaurant).trial_ends_on
+    if trial and not plan_includes(restaurant):
+        ends.append(day_start(restaurant, trial + timedelta(days=1)))
+    return min(filter(None, ends), default=None)
+
+
 def entitled(restaurant):
-    return plan_includes(restaurant) and licence_active(restaurant)
+    return (plan_includes(restaurant) or trial_active(restaurant)) and licence_active(restaurant)
 
 
 def settings_for(restaurant):
@@ -78,7 +92,9 @@ def module_active(restaurant):
 def pause_reason(restaurant):
     if restaurant.status != 'active':
         return 'Restaurant inactive'
-    if not plan_includes(restaurant):
+    if not plan_includes(restaurant) and not trial_active(restaurant):
+        if settings_for(restaurant).trial_ends_on:
+            return 'Trial ended'
         return 'Not included in the plan'
     if not licence_active(restaurant):
         return 'Licence not active'
@@ -95,7 +111,7 @@ def sync_tracking(restaurant):
         if policy.tracking_status != Tracking.ACTIVE:
             return policy
         now = timezone.now()
-        end = licence_end(restaurant)
+        end = module_end(restaurant)
         InventoryTrackingPause.objects.create(
             restaurant=restaurant, paused_at=min(now, end) if end else now, reason=pause_reason(restaurant),
         )

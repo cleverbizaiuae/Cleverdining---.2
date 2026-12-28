@@ -1,6 +1,6 @@
 from django.urls import path
 
-from .inventory_api import InventoryView
+from .inventory_api import InventoryView, PhotoView
 
 
 routes = [
@@ -16,7 +16,8 @@ routes = [
     ('setup', 'setup'), ('start-tracking', 'start-tracking'), ('untracked-items', 'untracked-items'),
     ('unpaid-orders', 'unpaid-orders'), ('dish-use', 'dish-use'), ('prep', 'prep'),
     ('recipe-links', 'recipes'), ('recipe-deductions', 'recipe-deductions'), ('served-item-dispositions', 'dispositions'),
-    ('served-item-dispositions/<int:record_id>', 'dispositions'), ('image-generation', 'image-generation'), ('material-image', 'image-generation'),
+    ('served-item-dispositions/<int:record_id>', 'dispositions'),
 ]
 
 urlpatterns = [path(route + suffix, InventoryView.as_view(resource=resource)) for route, resource in routes for suffix in ('', '/')]
+urlpatterns += [path(route + suffix, PhotoView.as_view()) for route in ('image-generation', 'material-image') for suffix in ('', '/')]

@@ -17,6 +17,11 @@ class InventorySettings(models.Model):
     config = models.JSONField(default=dict, blank=True)
     tracking_status = models.CharField(max_length=12, choices=Tracking.choices, default=Tracking.NOT_STARTED)
     tracking_started_at = models.DateTimeField(null=True, blank=True)
+    # A time-limited trial for a plan without the module. The last day is included.
+    trial_ends_on = models.DateField(null=True, blank=True)
+    trial_reason = models.CharField(max_length=300, blank=True)
+    # The last business day the alert digest was emailed.
+    digest_sent_on = models.DateField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)
 
 

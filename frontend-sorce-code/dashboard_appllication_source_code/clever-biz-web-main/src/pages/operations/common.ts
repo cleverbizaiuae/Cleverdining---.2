@@ -4,15 +4,32 @@ import axios from "@/lib/axios";
 import { errorText } from "../restaurant/tableService";
 
 export const card =
-  "min-w-0 space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 [overflow-wrap:anywhere]";
+  "min-w-0 space-y-4 rounded-[6px] border border-slate-200 bg-white p-5 text-sm sm:p-6 [overflow-wrap:anywhere]";
 export const grid = "grid gap-4 sm:grid-cols-2 xl:grid-cols-3";
 export const field =
-  "mt-1 block w-full min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-base font-normal text-slate-900 focus:border-blue-500";
+  "mt-1 block w-full min-w-0 max-w-full min-h-10 rounded-[6px] border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-900 outline-none focus:border-[#0055FE] focus:ring-2 focus:ring-[#0055FE]/10";
 export const button =
-  "inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold hover:bg-slate-50 disabled:opacity-50";
+  "inline-flex min-h-9 items-center justify-center rounded-[6px] border border-slate-300 bg-white px-4 py-[7px] text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50";
 export const primary =
-  "inline-flex min-h-11 items-center justify-center rounded-lg bg-[#0055FE] px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50";
-export const heading = "text-xl font-semibold tracking-tight text-slate-900";
+  "inline-flex min-h-9 items-center justify-center rounded-[6px] bg-[#0055FE] px-4 py-[7px] text-sm font-medium text-white hover:bg-[#0047D1] disabled:opacity-50";
+export const heading = "text-base font-semibold text-slate-900";
+
+export const adminBase = "/owners/administration/";
+export type Package = {
+  key: string;
+  name: string;
+  description: string;
+  prices: Record<string, Record<string, string>>;
+  includes_inventory: boolean;
+};
+export type AuditEvent = {
+  action: string;
+  created_at: string;
+  actor__email: string;
+  restaurant__resturent_name: string;
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+};
 
 export type Licence = {
   id: number;
@@ -32,6 +49,9 @@ export type Licence = {
   inventory: boolean;
   tracking: "not_started" | "active" | "paused";
   trackingStartedAt: string | null;
+  trial: boolean;
+  trialEndsOn: string | null;
+  trialReason: string;
 };
 
 export function values(event: FormEvent<HTMLFormElement>) {
@@ -70,6 +90,7 @@ export function useWrite() {
   return {
     save: mutation.mutate,
     busy: mutation.isPending,
+    problem: mutation.isError ? errorText(mutation.error) : undefined,
     message: mutation.isError
       ? createElement(
           "p",

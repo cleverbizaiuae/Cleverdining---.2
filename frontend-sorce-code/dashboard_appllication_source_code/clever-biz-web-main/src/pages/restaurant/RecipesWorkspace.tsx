@@ -1,11 +1,11 @@
-import { useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Clock3, ImagePlus, Pencil, Plus, Search, Trash2, Utensils } from "lucide-react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import axios from "@/lib/axios";
 import { errorText } from "./tableService";
 import { dateText, inventoryKey, inventoryPath, moneyText, quantityText, readPhoto, units, useInventoryFeature, useInventoryScope, type Portal, type Scope } from "./inventory";
-import { buttonClass, CategoryTabs, inputClass as stockInputClass, Modal, Notice, outlineClass, ToggleRow, Workspace } from "./InventoryUi";
+import { buttonClass, CategoryTabs, GeneratePhoto, inputClass as stockInputClass, Modal, Notice, outlineClass, ToggleRow, Workspace } from "./InventoryUi";
 import { homePath, NotIncluded } from "./InventoryWorkspace";
 
 type Ingredient = { materialId: string | null; name: string; quantity: string; quantityPerPortion: string | null; unit: string };
@@ -14,7 +14,7 @@ type Recipe = {
   id: string; name: string; category: string; portionSize: string; image: string; itemId: number | null; itemName: string;
   prepMinutes: number; cookMinutes: number; steps: string[]; chefNote: string; ingredients: Ingredient[]; options: RecipeOption[];
   active: boolean; changedAt: string; outputMaterialId: string | null; outputQuantity: string | null; outputMaterial: string; outputUnit: string;
-  costPerPortion?: string; marginPercent?: string; costPerUnit?: string;
+  costPerPortion?: string; marginPercent?: string; costPerUnit?: string; costDate?: string | null;
 };
 type MaterialOption = { id: string; name: string; unit: string; yieldPercent: string };
 type ItemOption = { id: number; name: string; category: string; requiresMeasure: boolean; image: string | null };
@@ -41,8 +41,8 @@ function RecipePhoto({ src, className = "" }: { src?: string | null; className?:
     : <span className={`staff-recipe-photo ${className}`}><Utensils aria-hidden="true" /></span>;
 }
 
-function RecipeForm({ recipe, items, materials, categories, busy, onCancel, save }: {
-  recipe?: Recipe; items: ItemOption[]; materials: MaterialOption[]; categories: string[]; busy: boolean; onCancel: () => void; save: (values: unknown) => void;
+function RecipeForm({ scope, recipe, forItem, items, materials, categories, busy, onCancel, save }: {
+  scope: Scope; recipe?: Recipe; /** Start a new recipe for this menu item. */ forItem?: ItemOption; items: ItemOption[]; materials: MaterialOption[]; categories: string[]; busy: boolean; onCancel: () => void; save: (values: unknown) => void;
 }) {
   const [ingredients, setIngredients] = useState(recipe?.ingredients.map((row) => ({ ...row, quantityPerPortion: row.quantityPerPortion == null ? null : String(Number(row.quantityPerPortion)) })) ?? [blankIngredient]);
   const [changed, setChanged] = useState(!recipe);
@@ -50,7 +50,8 @@ function RecipeForm({ recipe, items, materials, categories, busy, onCancel, save
   const [photo, setPhoto] = useState(recipe?.image ?? "");
   const [problem, setProblem] = useState("");
   const [kind, setKind] = useState<"dish" | "prep">(recipe?.outputMaterialId ? "prep" : "dish");
-  const [itemId, setItem] = useState(recipe?.itemId ? String(recipe.itemId) : "");
+  const [itemId, setItem] = useState(String(recipe?.itemId ?? forItem?.id ?? ""));
+  const form = useRef<HTMLFormElement>(null);
   const [outputId, setOutput] = useState(recipe?.outputMaterialId ?? "");
   const [active, setActive] = useState(recipe?.active ?? true);
   const item = items.find((entry) => String(entry.id) === itemId);
@@ -85,10 +86,10 @@ function RecipeForm({ recipe, items, materials, categories, busy, onCancel, save
     });
   }
 
-  return <form onSubmit={submit} className="space-y-5">
+  return <form ref={form} onSubmit={submit} className="space-y-5">
     <div className="grid gap-4 sm:grid-cols-2">
-      <label className="staff-recipe-label">Recipe name<input name="name" className={inputClass} maxLength={120} required defaultValue={recipe?.name} /></label>
-      <label className="staff-recipe-label">Category<input name="category" className={inputClass} list="recipe-categories" maxLength={80} required defaultValue={recipe?.category} />
+      <label className="staff-recipe-label">Recipe name<input name="name" className={inputClass} maxLength={120} required defaultValue={recipe?.name ?? forItem?.name} /></label>
+      <label className="staff-recipe-label">Category<input name="category" className={inputClass} list="recipe-categories" maxLength={80} required defaultValue={recipe?.category ?? forItem?.category} />
         <datalist id="recipe-categories">{categories.map((category) => <option key={category} value={category} />)}</datalist></label>
       <label className="staff-recipe-label">Portion size<input name="portionSize" className={inputClass} maxLength={120} required defaultValue={recipe?.portionSize ?? "1 portion"} /></label>
       <label className="staff-recipe-label">What this recipe makes<select className={inputClass} value={kind} onChange={(event) => setKind(event.target.value as "dish" | "prep")}>
@@ -112,6 +113,11 @@ function RecipeForm({ recipe, items, materials, categories, busy, onCancel, save
         }} /></span>
         <span className="text-xs font-normal text-slate-500">JPEG, PNG or WebP, up to 2 MB.</span>
       </label>
+      <GeneratePhoto scope={scope} kind="recipe" onImage={setPhoto} onProblem={setProblem} describe={() => {
+        const data = new FormData(form.current ?? undefined);
+        const used = ingredients.map((row) => row.name).filter(Boolean).join(", ");
+        return { name: String(data.get("name") ?? ""), detail: [data.get("category") && `Category: ${String(data.get("category"))}.`, used && `Made with ${used}.`].filter(Boolean).join(" ") };
+      }} />
       {photo && <img src={photo} alt="Recipe preview" className="staff-recipe-photo-preview" />}
     </div>
     <section className="space-y-3">
@@ -152,7 +158,7 @@ function RecipeForm({ recipe, items, materials, categories, busy, onCancel, save
   </form>;
 }
 
-type View = { type: "edit" | "detail" | "delete"; recipe?: Recipe };
+type View = { type: "edit" | "detail" | "delete"; recipe?: Recipe; forItem?: ItemOption };
 export default function RecipesWorkspace({ portal, embedded = false }: { portal: Portal; embedded?: boolean }) {
   const { scope, manager, role } = useInventoryScope(portal);
   const client = useQueryClient();
@@ -165,6 +171,8 @@ export default function RecipesWorkspace({ portal, embedded = false }: { portal:
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("");
   const [busy, setBusy] = useState(false);
+  const [params, setParams] = useSearchParams();
+  const wanted = Number(params.get("itemId")) || null;
   const lock = useRef(false);
   const [problem, setProblem] = useState("");
   const [notice, setNotice] = useState("");
@@ -177,6 +185,16 @@ export default function RecipesWorkspace({ portal, embedded = false }: { portal:
   const photoOf = (row: Recipe) => row.image || items.data?.find((item) => item.id === row.itemId)?.image;
   const costText = (row: Recipe) => row.costPerPortion ? `Cost ${moneyText(row.costPerPortion, currency)}${row.marginPercent ? ` · Margin ${row.marginPercent}%` : ""}`
     : row.costPerUnit ? `Cost ${quantityText(row.costPerUnit)} ${currency ?? ""} per ${row.outputUnit}` : "";
+
+  // An alert or the menu list can link straight to the recipe of one menu item.
+  useEffect(() => {
+    if (!wanted || !recipes.data || !items.data) return;
+    const existing = recipes.data.find((row) => row.itemId === wanted);
+    const forItem = items.data.find((item) => item.id === wanted);
+    if (existing) setView({ type: manager ? "edit" : "detail", recipe: existing });
+    else if (manager && forItem) setView({ type: "edit", forItem });
+    setParams({}, { replace: true });
+  }, [wanted, recipes.data, items.data, manager, setParams]);
 
   function open(next: View) { setProblem(""); setNotice(""); setView(next); }
   async function mutate(method: "post" | "patch" | "delete", values?: unknown) {
@@ -225,7 +243,7 @@ export default function RecipesWorkspace({ portal, embedded = false }: { portal:
     {view?.type === "edit" && <Modal title={recipe ? "Edit recipe" : "Add recipe"} description="Save the recipe for this restaurant’s chefs and managers." size="wide" look="form" busy={busy} problem={problem} onClose={() => setView(null)}>
       {items.isError || materials.isError ? <Notice retry={() => { void items.refetch(); void materials.refetch(); }}>The menu items and materials could not be loaded.</Notice> :
         !items.data || !materials.data ? <p role="status">Loading ingredients…</p> :
-          <RecipeForm recipe={recipe} items={items.data} materials={materials.data.materials} categories={categories} busy={busy} onCancel={() => setView(null)} save={(values) => void mutate(recipe ? "patch" : "post", values)} />}
+          <RecipeForm scope={scope} recipe={recipe} forItem={view.forItem} items={items.data} materials={materials.data.materials} categories={categories} busy={busy} onCancel={() => setView(null)} save={(values) => void mutate(recipe ? "patch" : "post", values)} />}
     </Modal>}
     {view?.type === "detail" && recipe && <Modal title={recipe.name} size="detail" look="photo" onClose={() => setView(null)}>
       <RecipePhoto src={photoOf(recipe)} className="staff-recipe-detail-photo" />
@@ -238,7 +256,8 @@ export default function RecipesWorkspace({ portal, embedded = false }: { portal:
       <div className="staff-recipe-time-summary"><span><strong>Prep</strong>{minutes(recipe.prepMinutes)}</span><span><strong>Cook</strong>{minutes(recipe.cookMinutes)}</span></div>
       {costText(recipe) && <dl className="grid grid-cols-2 gap-3 rounded-[6px] border border-slate-200 p-4 text-sm [&_dd]:text-right [&_dd]:font-semibold [&_dt]:text-slate-600">
         {recipe.costPerPortion ? <><dt>Cost per portion</dt><dd>{moneyText(recipe.costPerPortion, currency)}</dd>{recipe.marginPercent && <><dt>Menu margin</dt><dd>{recipe.marginPercent}%</dd></>}</>
-          : <><dt>Cost per {recipe.outputUnit}</dt><dd>{quantityText(recipe.costPerUnit ?? 0)} {currency}</dd></>}</dl>}
+          : <><dt>Cost per {recipe.outputUnit}</dt><dd>{quantityText(recipe.costPerUnit ?? 0)} {currency}</dd></>}
+        {recipe.costDate && <><dt>Based on prices from</dt><dd>{dateText(recipe.costDate)}</dd></>}</dl>}
       <div className="grid gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
         <section><h3 className="staff-recipe-detail-heading">Ingredients</h3><ul className="staff-recipe-ingredients">{recipe.ingredients.map((row, index) => <li key={index}><strong>{row.quantity}</strong><span>{row.name}</span></li>)}
           {recipe.options.map((row) => <li key={row.option + row.value + row.materialId}><strong>+{quantityText(row.quantity)} {row.unit}</strong><span>{row.name} for a {row.value}</span></li>)}</ul></section>

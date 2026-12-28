@@ -1,7 +1,8 @@
 import { useOwner } from "@/context/ownerContext";
 import { useRole } from "@/hooks/useRole";
 import { UnpaidOrderList } from "./InventoryOverview";
-import type { UnpaidOrder } from "./inventory";
+import { StockDaySummary } from "./InventoryUi";
+import type { StockDay, UnpaidOrder } from "./inventory";
 import { errorText } from "./tableService";
 import { useCallback, useEffect, useState, useRef, useContext } from "react";
 import { WebSocketContext } from "@/hooks/WebSocketProvider";
@@ -324,6 +325,7 @@ const ScreenRestaurantOrderList = () => {
   // 2. Actions
   const [isClosingDay, setIsClosingDay] = useState(false);
   // Orders that were never paid need a decision before the day can close, because stock depends on it.
+  const [closedStock, setClosedStock] = useState<StockDay | null>(null);
   const [unpaid, setUnpaid] = useState<{ restaurantId: number; orders: UnpaidOrder[] } | null>(null);
   const [savingUnpaid, setSavingUnpaid] = useState(false);
   const chooseUnpaid = async (order: UnpaidOrder, choice: "served" | "never_cooked") => {
@@ -352,6 +354,7 @@ const ScreenRestaurantOrderList = () => {
       localStorage.setItem('closedDayDate', now);
       setClosedDayDate(now);
       setShowCloseDayConfirm(false);
+      setClosedStock(res.data.summary?.stock ?? null);
 
       // Refresh Orders
       fetchOrders(ordersCurrentPage, debouncedSearchQuery);
@@ -833,6 +836,17 @@ const ScreenRestaurantOrderList = () => {
                 {isClosingDay ? 'Closing...' : 'Confirm'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {closedStock && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Stock summary">
+          <div className="w-full max-w-md rounded-[6px] border border-slate-200 bg-white p-6">
+            <h3 className="text-base font-semibold text-slate-900">Stock summary for the day</h3>
+            <p className="mb-3 mt-1 text-sm text-slate-600">The day is closed. This is what it did to your stock.</p>
+            <StockDaySummary day={closedStock} currency={getActiveRestaurantCurrency()} />
+            <button type="button" onClick={() => setClosedStock(null)} className="mt-5 h-9 w-full rounded-[6px] bg-[#0055FE] text-sm font-medium text-white hover:bg-[#0047D1]">Done</button>
           </div>
         </div>
       )}

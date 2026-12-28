@@ -20,11 +20,14 @@ from category.models import Category
 from order.models import UpsellSetting
 from order.service_orders import ServiceConflict
 from restaurant.inventory_models import InventorySettings
-from restaurant.inventory_access import plan_includes, settings_for, sync_tracking
+from restaurant.inventory_access import licence_active, plan_includes, settings_for, sync_tracking, trial_active
 from restaurant.inventory_tracking import health
 from restaurant.models import (AdministrationEvent, BrandConfig, LocationGroup, OperationsLicence,
                                OperationsPackage, PlatformContact, Restaurant)
 from restaurant.region_config import resolve_region_defaults
+
+
+TRIAL_DAYS = 90
 
 
 def managed(user):
@@ -53,6 +56,7 @@ def licence_data(location):
     today = location.service_date()
     policy = getattr(location, 'inventory_settings', None) or InventorySettings(restaurant=location)
     includes = plan_includes(location)
+    trial = trial_active(location)
     if licence:
         start, end, term = licence.start, licence.end, licence.term
     else:
@@ -72,7 +76,8 @@ def licence_data(location):
                 amount=str(licence.amount) if licence else '0.00', due=licence.due if licence else None,
                 frequency=licence.frequency if licence else 'monthly',
                 overdue=bool(licence and licence.amount and licence.due and licence.due < today),
-                includesInventory=includes, inventory=includes and policy.enabled,
+                includesInventory=includes, inventory=(includes or trial) and policy.enabled, trial=trial,
+                trialEndsOn=policy.trial_ends_on, trialReason=policy.trial_reason,
                 tracking=policy.tracking_status, trackingStartedAt=policy.tracking_started_at)
 
 
@@ -80,7 +85,8 @@ def module_record(location):
     """What the audit log keeps about a plan and its Inventory and Recipes switch."""
     row, policy = licence_data(location), settings_for(location)
     return {'package': row['package'], 'start': str(row['start']), 'end': str(row['end'] or ''), 'amount': row['amount'],
-            'frequency': row['frequency'], 'inventory': row['inventory'], 'tracking': policy.tracking_status}
+            'frequency': row['frequency'], 'inventory': row['inventory'],
+            'trial': str(row['trialEndsOn'] or ''), 'trial_reason': row['trialReason'], 'tracking': policy.tracking_status}
 
 
 class PriceInput(serializers.Serializer):
@@ -110,6 +116,12 @@ class LicenceInput(serializers.Serializer):
     frequency = serializers.ChoiceField(choices=['monthly', 'quarterly', 'annual', 'one_time'])
     # One switch for the Inventory and Recipes module. Left out, it follows the plan.
     inventory = serializers.BooleanField(required=False)
+
+
+class TrialInput(serializers.Serializer):
+    # Leave the end date empty to stop a running trial.
+    end = serializers.DateField(allow_null=True)
+    reason = serializers.CharField(min_length=3, max_length=300)
 
 
 class GroupInput(serializers.Serializer):
@@ -194,22 +206,55 @@ class Administration(APIView):
                 raise ValidationError('Licence end cannot precede its start.')
             data['package_id'] = data.pop('package')
             includes = OperationsPackage.objects.get(pk=data['package_id']).includes_inventory
-            enabled = data.pop('inventory', includes)
-            if enabled and not includes:
+            trial = not includes and trial_active(location)
+            enabled = data.pop('inventory', includes or (trial and settings_for(location).enabled))
+            if enabled and not includes and not trial:
                 raise ValidationError('Inventory and Recipes: Not in this plan.')
-            InventorySettings.objects.update_or_create(restaurant=location, defaults={'enabled': enabled})
+            InventorySettings.objects.update_or_create(restaurant=location, defaults={
+                'enabled': enabled,
+                # A plan with the module replaces a trial. A later downgrade must not revive its dates.
+                **({'trial_ends_on': None, 'trial_reason': ''} if includes else {}),
+            })
             OperationsLicence.objects.update_or_create(restaurant=location, defaults=data)
             location = Restaurant.objects.get(pk=location.pk)
             sync_tracking(location)
             after = module_record(location)
             AdministrationEvent.objects.create(actor=request.user, restaurant=location,
                 action=f"{data['package_id']} licence saved through {data['end']}", before=before, after=after)
+        elif section == 'trials' and key.isdigit():
+            self.save_trial(request, get_object_or_404(Restaurant.objects.select_for_update(), pk=key))
         elif section == 'groups' and key.isdigit():
             owner = get_object_or_404(User.objects.select_for_update(), role='owner', pk=key, is_active=True)
             configure_group(owner, request.user, validate(GroupInput, request))
         else:
             raise ValidationError('Unknown administration record.')
         return Response({'saved': True})
+
+    def save_trial(self, request, location):
+        """Give a plan without Inventory and Recipes the module until a date, or stop that early."""
+        data = validate(TrialInput, request)
+        sync_tracking(location)
+        if plan_includes(location):
+            raise ValidationError('This plan already includes Inventory and Recipes.')
+        end, today = data['end'], location.service_date()
+        if end is None and not trial_active(location):
+            raise ValidationError('There is no running trial to end.')
+        if end is not None:
+            if not licence_active(location):
+                raise ValidationError('Renew the licence before giving a trial.')
+            if end < today or end > today + timedelta(days=TRIAL_DAYS):
+                raise ValidationError(f'Choose an end date within the next {TRIAL_DAYS} days.')
+            licence_ends = licence_data(location)['end']
+            if licence_ends and end > licence_ends:
+                raise ValidationError('The trial cannot run past the licence end date.')
+        before = module_record(location)
+        InventorySettings.objects.update_or_create(restaurant=location, defaults={
+            'trial_ends_on': end, 'trial_reason': data['reason'] if end else '', 'enabled': end is not None})
+        location = Restaurant.objects.get(pk=location.pk)
+        sync_tracking(location)
+        AdministrationEvent.objects.create(
+            actor=request.user, restaurant=location, before=before, after={**module_record(location), 'note': data['reason']},
+            action=f'Inventory and Recipes trial until {end}' if end else 'Inventory and Recipes trial ended')
 
 
 class InventoryHealth(APIView):
@@ -218,7 +263,7 @@ class InventoryHealth(APIView):
 
     def get(self, request):
         rows = Restaurant.objects.select_related('operations_licence__package').order_by('resturent_name', 'pk')
-        return Response([health(row) for row in rows if plan_includes(row)], headers={'Cache-Control': 'no-store'})
+        return Response([health(row) for row in rows if plan_includes(row) or trial_active(row)], headers={'Cache-Control': 'no-store'})
 
 
 class LocationInput(serializers.Serializer):
