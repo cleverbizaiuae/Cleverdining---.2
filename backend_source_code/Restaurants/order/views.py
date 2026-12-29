@@ -255,7 +255,7 @@ class ConfirmCashPaymentAPIView(APIView):
 
     def patch(self, request, pk):
         from payment.models import Payment
-        from payment.services import PaymentService, _mark_order_payment_progress, settle_bulk_split_payment
+        from payment.services import PaymentService, _mark_order_payment_progress, settle_bulk_split_payment, table_bill_orders
         from payment.split_bill import apply_successful_payment
         from django.utils import timezone
         import uuid
@@ -285,10 +285,23 @@ class ConfirmCashPaymentAPIView(APIView):
             pending_cash_payment.save(update_fields=['status', 'confirmed_at', 'updated_at'])
 
             if pending_cash_payment.created_by and pending_cash_payment.created_by.startswith('guest_bulk_evenly'):
+                held_orders = set(
+                    table_bill_orders(order.guest_session, order.restaurant)
+                    .filter(status='awaiting_payment').values_list('pk', flat=True)
+                )
                 settlement = settle_bulk_split_payment(pending_cash_payment)
                 if settlement['fully_paid']:
                     PaymentService._close_session_and_clear_chat_if_settled(order)
                 order.refresh_from_db()
+                # Food ordered with payment first is new to the kitchen now.
+                for settled in settlement['orders']:
+                    PaymentService._emit_order_update(
+                        settled, event_type='order_created' if settled.pk in held_orders and settlement['fully_paid'] else 'order_paid',
+                    )
+                async_to_sync(channel_layer.group_send)(
+                    f"restaurant_{order.restaurant_id}",
+                    {"type": "cash_payment_confirmed", "order_id": order.id},
+                )
                 return Response({
                     'message': 'Cash share confirmed.',
                     'payment_status': order.payment_status,
@@ -1320,7 +1333,8 @@ class MonthlySalesReportView(APIView):
 
         except Exception as e:
             return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-class CartViewSet(viewsets.ModelViewSet):
+class CartViewSet(viewsets.ReadOnlyModelViewSet):
+    """Guests change their cart with `add_item` and `clear`, never by editing the record."""
     permission_classes = [AllowAny]
     
     def get_serializer_class(self):
@@ -1360,10 +1374,12 @@ class CartViewSet(viewsets.ModelViewSet):
              }, status=status.HTTP_403_FORBIDDEN)
 
         item_id = request.data.get('item_id')
-        quantity = int(request.data.get('quantity', 1))
-        
-        if not item_id:
+        if not item_id or not str(item_id).isdecimal():
             return Response({'error': 'Missing item_id'}, status=status.HTTP_400_BAD_REQUEST)
+        quantity = str(request.data.get('quantity', 1))
+        if not quantity.isdecimal() or not 1 <= int(quantity[:6]) <= 999:
+            return Response({'error': 'quantity must be a whole number from 1 to 999'}, status=status.HTTP_400_BAD_REQUEST)
+        quantity = int(quantity)
             
         # Get or create cart - ALWAYS use session.device (Server Authority)
         cart, created = Cart.objects.get_or_create(guest_session=session, device=session.device)
@@ -1371,7 +1387,7 @@ class CartViewSet(viewsets.ModelViewSet):
         # Add item
         from item.models import Item
         try:
-            item = Item.objects.get(id=item_id)
+            item = Item.objects.get(id=item_id, restaurant_id=session.device.restaurant_id)
         except Item.DoesNotExist:
             return Response({'error': 'Item not found'}, status=status.HTTP_404_NOT_FOUND)
             

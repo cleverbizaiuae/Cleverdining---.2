@@ -146,6 +146,13 @@ const isTerminalPaidOrder = (order: any) => {
   return info.isFullyPaid && ["delivered", "completed"].includes(info.fulfillmentStatus);
 };
 
+/** Keeps a status that staff cannot choose, such as "completed", from showing as "Pending". */
+const OtherStatusOption = ({ status }: { status: string }) => {
+  const value = status.toLowerCase();
+  if (["pending", "preparing", "served", "delivered", "cancelled"].includes(value)) return null;
+  return <option value={value} disabled>{value.replace(/_/g, " ")}</option>;
+};
+
 const ScreenRestaurantOrderList = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -261,8 +268,13 @@ const ScreenRestaurantOrderList = () => {
     if (savedClosedDay) {
       setClosedDayDate(savedClosedDay);
     }
-    fetchGateways();
   }, []);
+
+  // Only people who can connect a payment account may read them.
+  const managesPayments = userRole === "owner" || userRole === "manager";
+  useEffect(() => {
+    if (managesPayments) void fetchGateways();
+  }, [managesPayments]);
 
   const fetchGateways = async () => {
     try {
@@ -560,7 +572,7 @@ const ScreenRestaurantOrderList = () => {
             )}
 
             {/* Payment Dropdown - Only for Owner/Manager */}
-            {(userRole === 'owner' || userRole === 'manager') && (
+            {managesPayments && (
               <>
                 <div className="relative" ref={dropdownRef}>
                   <button
@@ -658,7 +670,8 @@ const ScreenRestaurantOrderList = () => {
                     title={isTerminalPaidOrder(order) ? "Paid delivered orders are final" : "Update order status"}
                     className={`min-w-0 flex-1 rounded-lg bg-slate-50 px-3 py-2 text-xs font-semibold uppercase outline-none disabled:cursor-not-allowed disabled:opacity-60 ${getStatusColor(order.status)}`}
                   >
-                    <option value="pending" className="text-yellow-600">Pending</option>
+                    <OtherStatusOption status={order.status} />
+<option value="pending" className="text-yellow-600">Pending</option>
                     <option value="preparing" className="text-orange-600">Preparing</option>
                     <option value="served" className="text-green-600">Ready (Served)</option>
                     <option value="delivered" className="text-green-700">Delivered</option>
@@ -733,7 +746,8 @@ const ScreenRestaurantOrderList = () => {
                         title={isTerminalPaidOrder(order) ? "Paid delivered orders are final" : "Update order status"}
                         className={`text-xs font-semibold uppercase bg-slate-50 border-none outline-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${getStatusColor(order.status)}`}
                       >
-                        <option value="pending" className="text-yellow-600">Pending</option>
+                        <OtherStatusOption status={order.status} />
+<option value="pending" className="text-yellow-600">Pending</option>
                         <option value="preparing" className="text-orange-600">Preparing</option>
                         <option value="served" className="text-green-600">Ready (Served)</option>
                         <option value="delivered" className="text-green-700">Delivered</option>

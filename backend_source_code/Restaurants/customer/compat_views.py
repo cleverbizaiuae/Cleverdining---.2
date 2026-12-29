@@ -8,6 +8,7 @@ from django.db.models.functions import TruncDay, TruncHour
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework import status
+from rest_framework.exceptions import MethodNotAllowed
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -240,7 +241,7 @@ class LeadsAPIView(APIView):
             restaurant_id__in=restaurant_ids_for_request(request)
         ).order_by("-last_seen")
         if identifier and identifier != "default":
-            queryset = queryset.filter(restaurant_id=identifier)
+            queryset = queryset.filter(restaurant_id=identifier) if identifier.isdecimal() else queryset.none()
         return Response({"leads": [_lead_payload(lead) for lead in queryset]})
 
     def patch(self, request, identifier):
@@ -297,7 +298,9 @@ class TableMessagesAPIView(APIView):
             return Response(_table_message_payload(message))
         return Response([_table_message_payload(message) for message in queryset[:250]])
 
-    def post(self, request):
+    def post(self, request, identifier=None):
+        if identifier:
+            raise MethodNotAllowed(request.method)
         table_number = request.data.get("tableNumber") or request.data.get("table_number")
         table_name = str(request.data.get("tableName") or request.data.get("table_name") or "").strip()
         device_id = request.data.get("deviceId") or request.data.get("device_id")
@@ -437,6 +440,8 @@ class TableMessagesAPIView(APIView):
             return Response({"error": "Invalid table message status"}, status=status.HTTP_400_BAD_REQUEST)
 
         messages = list(queryset)
+        if identifier and not messages:
+            return Response({"error": "Table message not found"}, status=status.HTTP_404_NOT_FOUND)
         promoted = []
         with transaction.atomic():
             updated = queryset.update(status=next_status, updated_at=timezone.now())

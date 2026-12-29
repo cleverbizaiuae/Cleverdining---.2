@@ -688,6 +688,9 @@ const LayoutDashboard = () => {
   const [categories, setCategories] = useState<CategoryItemType[]>([]);
   const [categoriesLoaded, setCategoriesLoaded] = useState(false);
   const [itemsLoaded, setItemsLoaded] = useState(false);
+  // The search text that `items` answers. Only the whole menu can say what left it.
+  const [itemsSearch, setItemsSearch] = useState("");
+  const latestItemsRequest = useRef(0);
   const [isDetailOpen, setDetailOpen] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
   const [selectedItem, setSelectedItem] = useState<FoodItemTypes | null>(null);
@@ -904,6 +907,7 @@ const LayoutDashboard = () => {
   }, [lastUpdate]);
 
   const fetchItems = async () => {
+    const request = ++latestItemsRequest.current;
     const targetId = getRestaurantIdFromStorage() || restaurantId;
     const cachedItems = readMenuCache<FoodItemTypes>(targetId, "items");
     const hasVisibleItems = items.length > 0 || cachedItems.length > 0;
@@ -914,6 +918,7 @@ const LayoutDashboard = () => {
     }
     if (!items.length && cachedItems.length) {
       setItems(cachedItems);
+      setItemsSearch("");
     }
 
     try {
@@ -932,9 +937,12 @@ const LayoutDashboard = () => {
       }
 
       const response = await cachedGet(url, {}, { ttlMs: 30_000 });
+      // A slow answer to an earlier search must not replace the current menu.
+      if (request !== latestItemsRequest.current) return;
       const nextItems = normalizeListPayload<FoodItemTypes>(response.data);
       if (nextItems.length || !cachedItems.length) {
         setItems(nextItems);
+        setItemsSearch(search.trim());
       }
       if (nextItems.length) {
         if (!search.trim()) {
@@ -1161,7 +1169,7 @@ const LayoutDashboard = () => {
       <MenuCartReconciler
         items={items}
         restaurantId={getRestaurantIdFromStorage() || restaurantId}
-        ready={itemsLoaded && !search.trim()}
+        ready={itemsLoaded && !itemsSearch}
       />
       {!isSubRoute && <MenuUpsellPrimer items={filteredItems} />}
       <div

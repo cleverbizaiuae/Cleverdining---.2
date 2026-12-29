@@ -62,6 +62,7 @@ import {
   resetUpsellSession,
 } from "@/lib/upsellSession";
 import { getEffectiveItemPrice } from "@/utils/pricing";
+import { evenShare, tipFor } from "@/lib/billShare";
 import { getCustomerErrorMessage } from "@/lib/customerErrorMessage";
 import {
   clearPaymentReturnParams,
@@ -86,6 +87,7 @@ type BackendOrder = {
   amount_paid?: number | string;
   amountPaid?: number | string;
   remaining_amount?: number | string;
+  tip_amount?: number | string;
   remainingAmount?: number | string;
   is_fully_paid?: boolean;
   isFullyPaid?: boolean;
@@ -217,6 +219,7 @@ const mapBackendOrder = (backendOrder: BackendOrder): Order => {
     amount_paid: amountPaid,
     remainingAmount,
     remaining_amount: remainingAmount,
+    tip_amount: toNumber(backendOrder.tip_amount),
     isFullyPaid,
     is_fully_paid: isFullyPaid,
     isPartiallyPaid,
@@ -621,14 +624,21 @@ const ScreenOrders = () => {
 
   const subtotal = splitMode === "items" ? myItemsSubtotal : fullSubtotal;
 
-  const tipAmount = useMemo(() => {
-    if (tipType === "none") return 0;
-    if (tipType === "custom") return Math.max(0, Number(customTipInput) || 0);
-    return (subtotal * Number(tipType)) / 100;
-  }, [customTipInput, subtotal, tipType]);
+  // What this guest pays before the tip.
+  const amountDue = useMemo(() => {
+    if (splitMode !== "count") return subtotal;
+    return evenShare(
+      unpaidOrders.map((order) => ({
+        total: getOrderTotal(order),
+        tip: toNumber(order.tip_amount),
+        remaining: getOrderRemainingAmount(order),
+      })),
+      splitCount,
+    );
+  }, [splitCount, splitMode, subtotal, unpaidOrders]);
 
-  const grandTotal = subtotal + tipAmount;
-  const displayTotal = splitMode === "count" ? grandTotal / Math.max(splitCount, 1) : grandTotal;
+  const tipAmount = tipFor(tipType, customTipInput, amountDue);
+  const displayTotal = amountDue + tipAmount;
   const hasPayableOrders = unpaidOrders.length > 0;
   const orderedItemIds = useMemo(
     () => Array.from(new Set(allItems.map((item) => Number(item.itemId || 0)).filter((itemId) => itemId > 0))),
@@ -1159,6 +1169,7 @@ const ScreenOrders = () => {
           provider,
           split_type: "my_items",
           selected_items: selectedPayload,
+          ...tipPayload,
         },
         {
           headers: { "X-Guest-Session-Token": guestToken },
@@ -1372,7 +1383,7 @@ const ScreenOrders = () => {
                     <div className="bg-slate-50 rounded-2xl p-3.5 space-y-2">
 	                      <div className="flex items-center justify-between">
 	                        <span className="text-sm text-slate-500">Balance left ({unpaidOrders.length})</span>
-	                        <span className="text-sm font-semibold text-slate-900">{fmt(subtotal)}</span>
+	                        <span className="text-sm font-semibold text-slate-900">{fmt(fullSubtotal)}</span>
 	                      </div>
 
 	                      {hasPartialPayments && splitMode !== "items" && (
@@ -1589,7 +1600,7 @@ const ScreenOrders = () => {
                                   tipType === tip.id ? "text-primary-text/80" : "text-slate-400"
                                 }`}
                               >
-                                {fmt((subtotal * Number(tip.id)) / 100)}
+                                {fmt(tipFor(tip.id, "", amountDue))}
                               </span>
                             )}
                           </button>

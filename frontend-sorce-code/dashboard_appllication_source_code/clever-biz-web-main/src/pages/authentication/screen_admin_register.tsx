@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { useNavigate, Link } from "react-router";
 import { Store, MapPin, Upload, Phone as PhoneIcon, Lock, Loader2, User, Eye, EyeOff, CheckCircle } from "lucide-react";
 import logo from "../../assets/cleverbiz_full_logo.png";
@@ -9,7 +9,6 @@ import { getRegionConfig } from "../../config/regionConfig";
 
 const ScreenAdminRegister = () => {
     const navigate = useNavigate();
-    const [isUnlocked, setIsUnlocked] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
     const [showPassword, setShowPassword] = useState(false);
 
@@ -26,33 +25,6 @@ const ScreenAdminRegister = () => {
         email: "",
         password: "",
     });
-
-    // Role Verification
-    useEffect(() => {
-        const userInfo = localStorage.getItem("userInfo");
-        if (userInfo) {
-            try {
-                const user = JSON.parse(userInfo);
-                // Allow legacy and current super-admin representations.
-                if (
-                    user.is_superuser ||
-                    user.role === "super_admin" ||
-                    user.role === "admin"
-                ) {
-                    setIsUnlocked(true);
-                } else {
-                    toast.error("Unauthorized access.");
-                    navigate("/");
-                }
-            } catch (e) {
-                console.error("Error parsing user info", e);
-                navigate("/adminlogin");
-            }
-        } else {
-            toast.error("Please login as Super Admin.");
-            navigate("/superadmin/login");
-        }
-    }, [navigate]);
 
     const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
         setFormData({ ...formData, [e.target.name]: e.target.value });
@@ -336,14 +308,6 @@ const ScreenAdminRegister = () => {
             </form>
         </div>
     );
-
-    if (!isUnlocked) {
-        return (
-            <div className="min-h-screen w-full flex items-center justify-center p-6 bg-slate-50 font-inter">
-                <Loader2 className="w-8 h-8 text-[#0055FE] animate-spin" />
-            </div>
-        );
-    }
 
     return (
         <div className="flex h-screen bg-white font-inter overflow-hidden">

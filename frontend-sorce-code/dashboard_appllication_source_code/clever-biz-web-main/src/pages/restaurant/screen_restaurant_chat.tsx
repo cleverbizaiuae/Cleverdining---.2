@@ -456,10 +456,14 @@ const ScreenRestaurantChat = () => {
       ws.onerror = (e) => console.error("WS Error", e);
 
       ws.onclose = () => {
+        if (wsRef.current !== ws) return; // closed on purpose: another chat was opened, or the page was left
         console.log("Unified Chat WS Closed. Reconnecting in 3s...");
         wsRef.current = null;
         if (!reconnectTimeoutRef.current) {
-          reconnectTimeoutRef.current = setTimeout(connect, 3000);
+          reconnectTimeoutRef.current = setTimeout(() => {
+            reconnectTimeoutRef.current = null;
+            connect();
+          }, 3000);
         }
       };
     };
@@ -467,8 +471,11 @@ const ScreenRestaurantChat = () => {
     connect();
 
     return () => {
-      if (wsRef.current) wsRef.current.close();
+      const ws = wsRef.current;
+      wsRef.current = null;
+      ws?.close();
       if (reconnectTimeoutRef.current) clearTimeout(reconnectTimeoutRef.current);
+      reconnectTimeoutRef.current = null;
     };
   }, [selectedChat, userInfo, isStaff]);
 
@@ -707,7 +714,11 @@ const ScreenRestaurantChat = () => {
       return;
     }
 
-    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    const connecting = socket?.readyState === WebSocket.CONNECTING;
+    if (!socket || (!connecting && socket.readyState !== WebSocket.OPEN)) {
+      toast.error("Not connected yet. Please send again in a moment.");
+      return;
+    }
 
     const payload = {
       type: "message",
@@ -716,7 +727,8 @@ const ScreenRestaurantChat = () => {
       guest_session_id: selectedChat.active_guest_session_id // Target session
     };
     console.log("Dashboard Sending WS Payload:", payload);
-    socket.send(JSON.stringify(payload));
+    if (connecting) socket.addEventListener("open", () => socket.send(JSON.stringify(payload)), { once: true });
+    else socket.send(JSON.stringify(payload));
 
     // Update List Timestamp
     setChatList(prev => {

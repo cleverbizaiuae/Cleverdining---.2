@@ -6,8 +6,10 @@ from .models import Review
 from .serializers import ReviewSerializer,GetReviewSerializer
 from rest_framework.exceptions import ValidationError
 from accounts.permissions import IsCustomerRole,IsOwnerRole
-from rest_framework.exceptions import PermissionDenied
+from accounts.models import ChefStaff
+from restaurant.models import Restaurant
 from .pagination import TenPerPagePagination
+from datetime import timedelta
 from django.utils.timezone import now
 from rest_framework.decorators import action
 from django.db.models import Avg, Q
@@ -37,23 +39,14 @@ class CreateReviewAPIView(generics.CreateAPIView):
         if not device:
             session_token = self.request.headers.get('X-Guest-Session-Token')
             if session_token:
-                try:
-                    # Allow active OR recently closed sessions (within 30 mins) to submit reviews
-                    from django.utils import timezone
-                    from datetime import timedelta
-                    cutoff = timezone.now() - timedelta(minutes=30)
-                    session = GuestSession.objects.filter(
-                        session_token=session_token
-                    ).filter(
-                        # Active OR closed within last 30 mins
-                        Q(is_active=True) | Q(ended_at__gte=cutoff)
-                    ).order_by('-created_at').first()
-                    if session:
-                        device = session.device
-                except Exception as e:
-                    print(f"Session lookup error: {e}")
-                    pass
-        
+                # Paying closes the session, so accept one used in the last 30 minutes.
+                cutoff = now() - timedelta(minutes=30)
+                session = GuestSession.objects.filter(session_token=session_token).filter(
+                    Q(is_active=True) | Q(last_seen_at__gte=cutoff)
+                ).order_by('-created_at').first()
+                if session:
+                    device = session.device
+
         if not device:
             raise ValidationError("Cannot determine device for this review. Please try again.")
 
@@ -89,11 +82,14 @@ class OwnerRestaurantReviewListAPIView(generics.ListAPIView):
     def get_queryset(self):
         user = self.request.user
 
-        if user.role != 'owner':
-            raise PermissionDenied("Only restaurant owners can view this.")
-
+        if user.role == 'owner':
+            restaurants = Restaurant.objects.filter(owner=user)
+        else:
+            restaurants = Restaurant.objects.filter(
+                pk__in=ChefStaff.objects.filter(user=user).exclude(action='hold').values('restaurant_id'),
+            )
         queryset = Review.objects.filter(
-            order__restaurant__owner=user
+            order__restaurant__in=restaurants
         ).select_related('order', 'device').order_by('-created_time')
 
         # Filter by specific date (created_time's date part)
