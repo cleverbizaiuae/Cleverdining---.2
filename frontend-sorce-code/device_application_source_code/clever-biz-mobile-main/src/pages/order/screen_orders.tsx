@@ -507,10 +507,8 @@ const ScreenOrders = () => {
   }, [completePaymentFlow, syncOrdersFromBackend, tableInfo.deviceId]);
 
   const pollOrderStatus = useCallback(async () => {
-    if (!hasActiveBackendOrdersRef.current) {
-      return;
-    }
     try {
+      // Poll even when the list is empty: someone else at the table may order.
       await fetchBackendOrders();
     } catch {
       // keep current UI state on poll errors

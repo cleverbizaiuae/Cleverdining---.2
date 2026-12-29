@@ -27,6 +27,7 @@ class QrOrderingTests(TestCase):
             ChefStaff.objects.create(restaurant=cls.restaurant, user=account, action='active')
         with patch.object(Device, 'generate_qr_code'):
             cls.table = Device.objects.create(restaurant=cls.restaurant, user=cls.owner, table_name='Patio', table_number='5')
+            cls.second_table = Device.objects.create(restaurant=cls.restaurant, user=cls.owner, table_name='Window', table_number='6')
             cls.other_table = Device.objects.create(restaurant=cls.other, user=cls.owner, table_name='Patio', table_number='5')
         food = Category.objects.create(restaurant=cls.restaurant, Category_name='Mains')
         drinks = Category.objects.create(restaurant=cls.restaurant, Category_name='Drinks', menu_section='bar')
@@ -60,17 +61,18 @@ class QrOrderingTests(TestCase):
         self.assertEqual(first['table_number'], '5')
         self.assertEqual(self.scan(token=first['session_token']).json()['guest_session_id'], first['guest_session_id'])
         second = self.scan().json()
-        self.assertNotEqual(second['guest_session_id'], first['guest_session_id'])
+        self.assertEqual(second['session_token'], first['session_token'])
         legacy = self.client.post('/api/customer/resolve-table/', {'device_id': self.table.pk}, format='json').json()
-        self.assertNotIn(legacy['guest_session_id'], [first['guest_session_id'], second['guest_session_id']])
+        self.assertEqual(legacy['session_token'], first['session_token'])
         context = self.client.get('/api/customer/qr/context/', HTTP_X_GUEST_SESSION_TOKEN=first['session_token']).json()
         self.assertEqual(context['restaurantId'], self.restaurant.pk)
         contact = '/api/customer/qr/contact/'
         self.assertEqual(self.client.post(contact, {'name': 'Fixture', 'phone': '1234567', 'consent': True}, format='json',
                                           HTTP_X_GUEST_SESSION_TOKEN=first['session_token']).status_code, 200)
-        self.assertEqual(self.client.get(contact, HTTP_X_GUEST_SESSION_TOKEN=second['session_token']).json(), {})
+        self.assertEqual(GuestSession.objects.get(pk=first['guest_session_id']).contact['phone'], '1234567')
+        self.assertEqual(self.client.get(contact, HTTP_X_GUEST_SESSION_TOKEN=second['session_token']).status_code, 405)
         self.assertEqual(self.client.delete(contact, HTTP_X_GUEST_SESSION_TOKEN=first['session_token']).status_code, 204)
-        self.assertEqual(self.client.get(contact, HTTP_X_GUEST_SESSION_TOKEN=first['session_token']).json(), {})
+        self.assertEqual(GuestSession.objects.get(pk=first['guest_session_id']).contact, {})
         self.assertEqual(self.scan({'restaurant_id': self.other.pk, 'device_id': self.table.pk}).status_code, 404)
         self.assertEqual(self.scan({'restaurant_id': self.restaurant.pk, 'table_token': 'invalid'}).status_code, 404)
         Restaurant.objects.filter(pk=self.restaurant.pk).update(ordering_mode='staff')
@@ -79,7 +81,7 @@ class QrOrderingTests(TestCase):
 
     def test_atomic_routing_idempotency_and_guest_tracking(self):
         token = self.scan().json()['session_token']
-        other_device_token = self.scan().json()['session_token']
+        other_table_token = self.scan({'device_id': self.second_table.pk}).json()['session_token']
         payload = self.order_payload()
         created = self.ticket(token, payload)
         self.assertEqual(created.status_code, 201, created.data)
@@ -91,7 +93,7 @@ class QrOrderingTests(TestCase):
         self.assertEqual(Order.objects.count(), 1)
         self.assertEqual(QrStationTicket.objects.count(), 2)
         url = f"/api/customer/uncomplete/orders/{body['id']}/"
-        self.assertEqual(self.client.get(url, HTTP_X_GUEST_SESSION_TOKEN=other_device_token).status_code, 404)
+        self.assertEqual(self.client.get(url, HTTP_X_GUEST_SESSION_TOKEN=other_table_token).status_code, 404)
         chef, bar = self.station(self.chef), self.station(self.bar)
         chef_board = chef.get('/api/staff/qr/stations/').json()['tickets']
         bar_board = bar.get('/api/staff/qr/stations/').json()['tickets']
@@ -151,11 +153,11 @@ class QrOrderingTests(TestCase):
         self.assertEqual(status.status_code, 200, status.data)
         self.assertEqual(len(self.station(self.chef).get('/api/staff/qr/stations/').json()['tickets']), 1)
 
-    def test_bulk_cash_does_not_collect_another_guests_bill_at_the_same_table(self):
+    def test_bulk_cash_does_not_collect_another_tables_bill(self):
         first = self.scan().json()['session_token']
-        second = self.scan().json()['session_token']
+        second = self.scan({'device_id': self.second_table.pk}).json()['session_token']
         order = self.ticket(first, self.order_payload()).json()['id']
-        other = self.ticket(second, self.order_payload()).json()['id']
+        other = self.ticket(second, {**self.order_payload(), 'device': self.second_table.pk}).json()['id']
         wrong_checkout = self.client.post(f'/api/customer/create-checkout-session/{other}/', {'provider': 'cash'},
                                           format='json', HTTP_X_GUEST_SESSION_TOKEN=first)
         self.assertEqual(wrong_checkout.status_code, 404)
@@ -166,3 +168,44 @@ class QrOrderingTests(TestCase):
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual(Order.objects.get(pk=order).payment_status, 'pending_cash')
         self.assertEqual(Order.objects.get(pk=other).payment_status, 'unpaid')
+
+    def test_guests_at_one_table_share_orders_and_bill_until_it_is_paid(self):
+        first = self.scan().json()
+        order = self.ticket(first['session_token'], self.order_payload()).json()['id']
+        second = self.scan().json()
+        self.assertEqual(second['guest_session_id'], first['guest_session_id'])
+        token = second['session_token']
+        other = self.ticket(token, self.order_payload()).json()['id']
+        for viewer in (first['session_token'], token):
+            listed = self.client.get('/api/customer/uncomplete/orders/', HTTP_X_GUEST_SESSION_TOKEN=viewer).json()
+            rows = listed['results'] if isinstance(listed, dict) else listed
+            self.assertEqual({row['id'] for row in rows}, {order, other})
+        paid = self.client.post('/api/customer/create-bulk-checkout-session/', {'provider': 'cash'}, format='json',
+                                HTTP_X_GUEST_SESSION_TOKEN=token)
+        self.assertEqual(paid.status_code, 200, paid.data)
+        self.assertEqual(set(Order.objects.values_list('payment_status', flat=True)), {'pending_cash'})
+        self.assertEqual(self.scan().json()['guest_session_id'], first['guest_session_id'])
+
+        cashier = self.station(self.owner)
+        for pk in (order, other):
+            if Order.objects.get(pk=pk).payment_status != 'paid':
+                confirmed = cashier.patch(f'/owners/orders/confirm-cash/{pk}/', format='json')
+                self.assertEqual(confirmed.status_code, 200, confirmed.data)
+        self.assertEqual(set(Order.objects.values_list('payment_status', flat=True)), {'paid'})
+        self.assertFalse(GuestSession.objects.get(pk=first['guest_session_id']).is_active)
+        next_party = self.scan(token=token).json()
+        self.assertNotEqual(next_party['guest_session_id'], first['guest_session_id'])
+        listed = self.client.get('/api/customer/uncomplete/orders/', HTTP_X_GUEST_SESSION_TOKEN=next_party['session_token']).json()
+        self.assertEqual(listed['results'] if isinstance(listed, dict) else listed, [])
+
+    def test_confirming_one_cash_order_keeps_the_table_open_while_another_is_unpaid(self):
+        token = self.scan().json()['session_token']
+        paid = self.ticket(token, self.order_payload()).json()['id']
+        unpaid = self.ticket(token, self.order_payload()).json()['id']
+        Order.objects.filter(pk=unpaid).update(status='delivered')
+        cashier = self.station(self.owner)
+        self.assertEqual(cashier.patch(f'/owners/orders/confirm-cash/{paid}/', format='json').status_code, 200)
+        self.assertTrue(GuestSession.objects.get(session_token=token).is_active)
+        self.assertEqual(self.scan().json()['session_token'], token)
+        self.assertEqual(cashier.patch(f'/owners/orders/confirm-cash/{unpaid}/', format='json').status_code, 200)
+        self.assertFalse(GuestSession.objects.get(session_token=token).is_active)

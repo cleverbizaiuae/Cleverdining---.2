@@ -1,6 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { Navigate, Route, Routes, useSearchParams, useNavigate, useLocation } from "react-router-dom";
-import { isAxiosError } from "axios";
 
 import { readQrTableLink } from "./lib/qrTableLink";
 import { QrGuestGate } from "./components/QrGuestGate";
@@ -9,7 +8,6 @@ import axiosInstance from "./lib/axios";
 import ScreenSplash from "./pages/screen_splash";
 import { ActiveBrandProvider, getBrandSplashSessionKey, hexToHsl, readableTextHsl, shouldRenderBrandExperience, useBrandConfig } from "./lib/useBrandConfig";
 import { getBrandFontFamily, resolveBrandVisualStyle } from "./lib/brandVisualStyle";
-import { clearGuestSessionStorage } from "./lib/guestSessionStorage";
 import { loadDashboardRuntime, loadHomeScreen } from "./lib/dashboardPreload";
 import { markAppReady, recoverFromStaleChunk } from "./lib/pwaRecovery";
 
@@ -219,13 +217,9 @@ function App() {
       heartbeatInFlight = true;
       try {
         await axiosInstance.post("/api/customer/session/heartbeat/");
-      } catch (error) {
-        // 410 means the table session has ended, so return to the start.
-        // Other failures stay silent so they never interrupt ordering.
-        if (!stopped && isAxiosError(error) && error.response?.status === 410) {
-          clearGuestSessionStorage();
-          window.location.assign("/");
-        }
+      } catch {
+        // Stay silent. QrGuestGate asks for a new scan when the session has ended,
+        // and the thank you and table landing pages must stay open then.
       } finally {
         heartbeatInFlight = false;
       }

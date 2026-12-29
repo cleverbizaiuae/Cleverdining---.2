@@ -418,8 +418,7 @@ class ConfirmCashPaymentAPIView(APIView):
             session = order.guest_session
             remaining_unpaid = Order.objects.filter(
                 guest_session=session,
-                status__in=['pending', 'preparing', 'served', 'awaiting_cash']
-            ).exclude(payment_status='paid').exists()
+            ).exclude(payment_status='paid').exclude(status='cancelled').exists()
             
             if not remaining_unpaid:
                 session.is_active = False

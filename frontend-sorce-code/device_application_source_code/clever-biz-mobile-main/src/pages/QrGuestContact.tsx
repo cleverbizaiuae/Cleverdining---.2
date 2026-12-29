@@ -1,28 +1,32 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
 import axios from "@/lib/axios";
+import { GUEST_CONTACT_KEY } from "@/lib/guestSessionStorage";
 
 const empty = { name: "", phone: "", email: "", consent: false };
 const endpoint = "/api/customer/qr/contact/";
 
+// The table session is shared, so each phone remembers only its own guest's details.
+function readSavedContact(): typeof empty | null {
+  try {
+    const contact = JSON.parse(localStorage.getItem(GUEST_CONTACT_KEY) || "null");
+    return contact?.name ? { ...empty, ...contact } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function QrGuestContact() {
-  const [fields, setFields] = useState(empty);
-  const [saved, setSaved] = useState(false);
+  const [fields, setFields] = useState(() => readSavedContact() ?? empty);
+  const [saved, setSaved] = useState(() => readSavedContact() !== null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void axios.get<Partial<typeof empty>>(endpoint, { signal: controller.signal }).then(({ data }) => {
-      if (data.name) { setFields({ ...empty, ...data }); setSaved(true); }
-    }).catch(() => undefined);
-    return () => controller.abort();
-  }, []);
 
   async function save(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     try {
       await axios.post(endpoint, fields);
+      localStorage.setItem(GUEST_CONTACT_KEY, JSON.stringify(fields));
       setSaved(true);
       setMessage("Contact details saved for this visit.");
     } catch {
@@ -36,6 +40,7 @@ export function QrGuestContact() {
     setBusy(true);
     try {
       await axios.delete(endpoint);
+      localStorage.removeItem(GUEST_CONTACT_KEY);
       setFields(empty);
       setSaved(false);
       setMessage("Contact details removed.");

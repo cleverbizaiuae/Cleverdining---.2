@@ -138,58 +138,15 @@ export const useCart = () => {
 export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const [cart, setCart] = useState<CartItem[]>([]);
-  const [isInitialized, setIsInitialized] = useState(false);
+  // Each phone keeps its own basket. The table shares one session on the server,
+  // so loading the server cart would add another guest's unordered dishes here.
+  const [cart, setCart] = useState<CartItem[]>(() =>
+    readStoredCart(localStorage.getItem("guest_session_token")),
+  );
 
-  // Fetch cart from backend or local storage
   useEffect(() => {
-    const fetchCart = async () => {
-      const sessionToken = localStorage.getItem("guest_session_token");
-      const storedCart = readStoredCart(sessionToken);
-
-      if (storedCart.length) {
-        setCart(storedCart);
-      }
-
-      if (sessionToken) {
-        try {
-          const res = await axiosInstance.get("/api/customer/cart/");
-          // Transform backend cart items to frontend format
-          // FIXED: Ensure res.data is an array before mapping to prevent "data.map is not a function" crash
-          const rawData = Array.isArray(res.data) ? res.data : (res.data?.results || []);
-          const backendItems = rawData.map((cartItem: any) => ({
-            ...cartItem.item, // Spread item details
-            quantity: cartItem.quantity,
-            // Ensure all required fields are present, fallback if needed
-            restaurant_name: cartItem.item_name ? "Restaurant" : "",
-          }));
-          const sanitizedBackendItems = sanitizeCartItems(backendItems);
-          if (sanitizedBackendItems.length > 0 || storedCart.length === 0) {
-            setCart(sanitizedBackendItems);
-            persistCart(sanitizedBackendItems, sessionToken);
-          }
-        } catch (error) {
-          console.warn("Failed to fetch cart from server", error);
-          if (!storedCart.length) {
-            setCart([]);
-          }
-        }
-      } else {
-        setCart(storedCart);
-      }
-      setIsInitialized(true);
-    };
-
-    fetchCart();
-  }, []);
-
-  // Sync to local storage as backup (Namespaced)
-  useEffect(() => {
-    if (isInitialized) {
-      const sessionToken = localStorage.getItem("guest_session_token");
-      persistCart(cart, sessionToken);
-    }
-  }, [cart, isInitialized]);
+    persistCart(cart, localStorage.getItem("guest_session_token"));
+  }, [cart]);
 
   const addToCart = React.useCallback(async (item: Omit<CartItem, "quantity">, quantity: number = 1) => {
     const parsedPrice = toSafeNumber(item?.price);

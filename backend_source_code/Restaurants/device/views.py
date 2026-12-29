@@ -180,9 +180,10 @@ class ResolveTableView(APIView):
         active_sessions = GuestSession.objects.select_for_update().filter(device=device, is_active=True)
         previous_token = request.headers.get('X-Guest-Session-Token')
         existing_session = active_sessions.filter(session_token=previous_token).first() if previous_token else None
-        if not existing_session and not self.private_guest:
-            existing_session = active_sessions.filter(is_private=False).order_by('-created_at').first()
-        
+        if not existing_session:
+            # Everyone at a table shares one session, so they share its orders and bill.
+            existing_session = active_sessions.order_by('-created_at').first()
+
         if existing_session:
             from order.models import Order
 

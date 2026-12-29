@@ -65,9 +65,13 @@ class GuestContactInput(serializers.Serializer):
         return value
 
 
-@api_view(['GET', 'POST', 'DELETE'])
+@api_view(['POST', 'DELETE'])
 @permission_classes([AllowAny])
 def guest_contact(request):
+    """Save or remove the contact for this visit.
+
+    Everyone at the table uses the same session, so saved details are never read back.
+    """
     session = guest_session_for(request)
     if not session or session.device.action != 'active':
         raise NotFound('Scan your table QR code to continue.')
@@ -78,7 +82,5 @@ def guest_contact(request):
         contact.is_valid(raise_exception=True)
         GuestSession.objects.filter(pk=session.pk, is_active=True).update(contact=contact.validated_data)
         return Response(contact.validated_data)
-    if request.method == 'DELETE':
-        GuestSession.objects.filter(pk=session.pk).update(contact={})
-        return Response(status=204)
-    return Response(session.contact)
+    GuestSession.objects.filter(pk=session.pk).update(contact={})
+    return Response(status=204)
