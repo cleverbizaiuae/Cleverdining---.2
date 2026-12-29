@@ -119,7 +119,6 @@ const WebSocketProvider = ({ children }) => {
   const parseUser = syncedUserInfo || storedUser;
   const accessToken = localStorage.getItem("accessToken");
   const dashboardRole = String(parseUser?.role || "").toLowerCase();
-  const isChefDashboard = dashboardRole === "chef";
   const isStaffDashboard = isStaffAlertRole(dashboardRole);
 
   // 2. Robust ID Extraction
@@ -275,13 +274,6 @@ const WebSocketProvider = ({ children }) => {
 
       channel.onmessage = (event) => {
         if (!event.data) return;
-        if (isChefDashboard) {
-          setUnreadCount(0);
-          setUnreadTables([]);
-          unreadTablesRef.current = [];
-          updateAppBadge(0);
-          return;
-        }
         unreadRevisionRef.current += 1;
         if (typeof event.data.unreadCount === 'number') {
           setUnreadCount(event.data.unreadCount);
@@ -312,7 +304,7 @@ const WebSocketProvider = ({ children }) => {
     } catch (e) {
       // BroadcastChannel not supported in some browsers
     }
-  }, [dashboardRole, id, isChefDashboard]);
+  }, [dashboardRole, id]);
 
   const syncUnreadState = useCallback((count: number, tables?: UnreadTable[]) => {
     const safeCount = Math.max(0, Number(count) || 0);
@@ -462,19 +454,17 @@ const WebSocketProvider = ({ children }) => {
         if (cancelled || !Array.isArray(data)) return;
 
         dashboardTablesRef.current = data;
-        const serverRows: UnreadTable[] = isChefDashboard
-          ? []
-          : data
-            .map((row) => ({
-              deviceId: String(row?.id ?? row?.device_id ?? ""),
-              tableName: String(row?.table_name || `Table ${row?.id ?? row?.device_id ?? ""}`),
-              unreadCount: Number(row?.unread_count || 0),
-            }))
-            .filter((row: UnreadTable) => (
-              !!row.deviceId
-              && row.unreadCount > 0
-              && row.deviceId !== activeChatDeviceIdRef.current
-            ));
+        const serverRows: UnreadTable[] = data
+          .map((row) => ({
+            deviceId: String(row?.id ?? row?.device_id ?? ""),
+            tableName: String(row?.table_name || `Table ${row?.id ?? row?.device_id ?? ""}`),
+            unreadCount: Number(row?.unread_count || 0),
+          }))
+          .filter((row: UnreadTable) => (
+            !!row.deviceId
+            && row.unreadCount > 0
+            && row.deviceId !== activeChatDeviceIdRef.current
+          ));
 
         const liveRows = unreadTablesRef.current
           .filter((row) => row.deviceId !== activeChatDeviceIdRef.current)
@@ -521,7 +511,7 @@ const WebSocketProvider = ({ children }) => {
       window.removeEventListener("focus", handleFocus);
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [accessToken, dashboardRole, isChefDashboard, syncUnreadState]);
+  }, [accessToken, dashboardRole, syncUnreadState]);
 
   useEffect(() => {
     if (!id || !accessToken) {
@@ -588,7 +578,7 @@ const WebSocketProvider = ({ children }) => {
             // Only increment for INCOMING device messages (customer -> staff)
             const isFromDevice = parsedMessage.is_from_device === true || parsedMessage.is_from_device === "true";
 
-            if (isFromDevice && !isChefDashboard) {
+            if (isFromDevice) {
               const deviceId = parsedMessage.device_id ?? parsedMessage.table_id;
               if (isUnreadMessageForActiveChat(deviceId, activeChatDeviceIdRef.current)) {
                 clearUnreadForTable(deviceId);
@@ -802,7 +792,6 @@ const WebSocketProvider = ({ children }) => {
     accessToken,
     clearUnreadForTable,
     incrementUnreadForTable,
-    isChefDashboard,
     isStaffDashboard,
     refreshStaffServiceAlerts,
     scheduleActiveChatReadSync,

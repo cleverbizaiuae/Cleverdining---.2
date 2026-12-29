@@ -3,113 +3,106 @@
   --kds-ink: #0f172a;
   --kds-muted: #475569;
   --kds-border: #cbd5e1;
-  --kds-text: 16px;
-  --kds-table-title: 28px;
+  --kds-text: 15px;
+  --kds-table-title: 26px;
   position: fixed;
   inset: 0;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 30px 2.5vw;
+  padding: 30px 2.5vw 0;
   background: #f8fafc;
   color: var(--kds-ink);
+  font-size: 14px;
+  line-height: 1.4;
+  letter-spacing: -.01em;
   overflow: hidden;
 }
-.service-kds[data-text-size="small"] { --kds-text: 14px; }
+.service-kds[data-text-size="small"] { --kds-text: 13px; }
 .service-kds[data-text-size="large"] { --kds-text: 20px; }
-.service-kds-header {
-  flex-shrink: 0;
-  display: grid;
-  grid-template-columns: minmax(180px, 1fr) auto minmax(0, 2fr);
-  align-items: center;
-  gap: 16px 24px;
-  min-height: 104px;
+.service-kds button:focus-visible, .service-kds a:focus-visible, .service-kds select:focus-visible, .service-kds input:focus-visible {
+  outline: 2px solid var(--kds-blue);
+  outline-offset: 2px;
 }
-.service-kds-identity { min-width: 0; }
-.service-kds-identity p { color: var(--kds-muted); font-weight: 600; overflow-wrap: anywhere; }
-.service-kds-identity h1 { font-size: clamp(30px, 3vw, 44px); font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
-.service-kds-tabs, .service-kds-controls { display: flex; align-items: center; gap: 8px; }
-.service-kds-controls { justify-content: end; flex-wrap: wrap; }
-.service-kds-button, .service-kds-tabs button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 42px;
-  padding: 8px 13px;
-  border: 1px solid var(--kds-border);
-  border-radius: 9px;
-  background: #fff;
-  color: var(--kds-ink);
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-}
-.service-kds button:focus-visible, .service-kds select:focus-visible, .service-kds input:focus-visible {
-  outline: 3px solid var(--kds-blue);
-  outline-offset: 3px;
-}
-.service-kds-button:hover:not(:disabled), .service-kds-tabs button:hover { background: #eef4ff; }
-.service-kds-button:disabled { cursor: default; opacity: .55; }
-.service-kds-tabs { padding: 4px; border-radius: 12px; background: #eaf0f7; }
-.service-kds-tabs button { border-color: transparent; background: transparent; white-space: nowrap; }
-.service-kds-tabs button[aria-pressed="true"] { border-color: var(--kds-blue); color: var(--kds-blue); background: #fff; }
-.service-kds-tabs span, .service-kds-lane h2 span {
-  display: inline-grid;
-  place-items: center;
-  min-width: 24px;
-  padding: 1px 6px;
-  border-radius: 20px;
-  background: #e8eef6;
-  font-size: 13px;
-}
+
+/* The header has fixed sizes and stays in place, so nothing moves when the view below it changes. */
+.service-kds-header { position: relative; z-index: 3; display: flex; flex: none; align-items: flex-start; justify-content: space-between; gap: 24px; height: 108px; border-bottom: 1px solid var(--kds-border); }
+.service-kds-brand { min-width: 0; }
+.service-kds-identity { display: flex; align-items: center; height: 42px; margin-bottom: 10px; }
+.service-kds-identity img { max-width: 200px; height: 42px; object-fit: contain; object-position: left; }
+.service-kds-identity > p { max-width: 320px; overflow: hidden; font-size: 18px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.service-kds-identity h1 { margin-left: 16px; padding-left: 13px; border-left: 1px solid var(--kds-border); color: var(--kds-muted); font-size: 14px; font-weight: 400; line-height: 28px; white-space: nowrap; }
+.service-kds-views { display: flex; gap: 24px; height: 43px; border-bottom: 1px solid #e2e8f0; }
+.service-kds-views a { position: relative; display: flex; align-items: center; height: 42px; padding: 0 2px; border-bottom: 1px solid transparent; color: #64748b; font-weight: 500; white-space: nowrap; }
+.service-kds-views a:hover { color: var(--kds-ink); }
+.service-kds-views a[aria-current="page"] { border-color: var(--kds-ink); color: var(--kds-ink); }
+/* The unread count sits above the label's corner, so it never widens the tab. */
+.service-kds-unread { position: absolute; top: 2px; right: -12px; display: flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: var(--kds-blue); color: #fff; font-size: 11px; line-height: 1; }
+.service-kds-unread[data-empty="true"] { visibility: hidden; }
+.service-kds-tools, .service-kds-preferences { display: flex; align-items: center; gap: 8px; height: 48px; }
+.service-kds-tools { flex: none; }
+.service-kds-preferences { gap: 6px; }
+.service-kds-preferences[data-hidden="true"] { visibility: hidden; }
+.service-kds-network { display: inline-flex; align-items: center; gap: 8px; color: var(--kds-muted); white-space: nowrap; }
+.service-kds-network > span { min-width: 104px; }
+.service-kds-tools time { min-width: 62px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+.service-kds-text-size { display: inline-flex; align-items: center; gap: 6px; color: var(--kds-muted); }
+.service-kds-text-size select { width: 124px; height: 36px; padding: 0 24px 0 4px !important; background-position: right 4px center !important; border-radius: 6px; background: transparent; color: var(--kds-ink); font-size: 14px; cursor: pointer; }
 .service-kds-volume { width: 74px; accent-color: var(--kds-blue); }
-.service-kds-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.8vw; min-height: 0; }
-.service-kds-lane {
-  --lane-stripe: #ef4444;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  max-height: calc(100dvh - 230px);
-  scroll-margin: 12px;
-}
-.service-kds-lane[data-lane="preparing"] { --lane-stripe: #f59e0b; }
-.service-kds-lane[data-lane="ready"] { --lane-stripe: #22c55e; }
-.service-kds-lane h2 { display: flex; align-items: center; gap: 9px; padding: 0 2px 9px; font-size: 20px; font-weight: 800; }
-.service-kds-cards { display: flex; flex-direction: column; gap: 12px; overflow: auto; padding: 3px 3px 8px; }
-.service-kds-card {
-  display: flex;
-  flex-direction: column;
-  flex-shrink: 0;
-  gap: 12px;
-  min-height: 260px;
-  padding: 16px 18px;
-  border: 1px solid var(--kds-border);
-  border-top: 5px solid var(--lane-stripe);
-  border-radius: 13px;
-  background: white;
-  cursor: pointer;
-}
-.service-kds-card-top { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
+.service-kds-button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 6px 10px; border: 1px solid var(--kds-border); border-radius: 6px; background: transparent; color: var(--kds-ink); font-size: 14px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.service-kds-button:hover:not(:disabled) { background: #eef4ff; }
+.service-kds-button:disabled { cursor: default; opacity: .55; }
+.service-kds-profile { position: relative; flex: none; width: 42px; height: 42px; }
+.service-kds-profile > button { width: 42px; height: 42px; border: 1px solid var(--kds-border); border-radius: 50%; background: #fff; font-weight: 500; cursor: pointer; }
+.service-kds-profile-menu { position: absolute; top: 50px; right: 0; z-index: 5; width: 200px; padding: 10px; border: 1px solid var(--kds-border); background: #fff; box-shadow: 0 8px 24px rgb(15 23 42 / 12%); overflow-wrap: anywhere; }
+.service-kds-profile-menu small { display: block; margin-top: 2px; color: var(--kds-muted); font-size: 12px; }
+.service-kds-profile-menu button { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 8px; padding: 12px 0 4px; border-top: 1px solid #e2e8f0; font-weight: 500; cursor: pointer; }
+
+.service-kds-content { display: flex; flex: 1; flex-direction: column; min-height: 0; animation: service-kds-fade 150ms ease-out; }
+@keyframes service-kds-fade { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .service-kds-content { animation: none; } }
+.service-kds-content > [role="status"] { padding-top: 16px; }
+.service-kds-messages, .service-kds-recipes { flex: 1; min-height: 0; padding-top: 12px; }
+.service-kds-messages > :first-child { height: 100%; min-height: 0; }
+.service-kds-recipes { overflow-y: auto; }
+.service-kds-recipes .inventory-workspace { padding: 2px 4px 16px; }
+.service-kds-footer { flex: none; padding: 12px 0 18px; color: var(--kds-muted); text-align: center; }
+
+.service-kds-tabs { display: flex; flex: none; gap: 26px; margin-bottom: 20px; padding: 10px 0; border-bottom: 1px solid var(--kds-border); }
+.service-kds-tabs button { display: inline-flex; align-items: center; gap: 9px; height: 43px; padding: 0 2px; border-bottom: 2px solid transparent; border-radius: 0; color: #64748b; white-space: nowrap; cursor: pointer; }
+.service-kds-tabs button span { color: var(--kds-ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.service-kds-tabs button[aria-pressed="true"] { border-color: var(--kds-blue); color: var(--kds-ink); }
+.service-kds-board { display: grid; flex: 1; grid-template-columns: repeat(3, minmax(0, 1fr)); min-height: 0; }
+.service-kds-lane { display: flex; flex-direction: column; min-height: 0; padding-inline: 26px; border-right: 1px solid var(--kds-border); }
+.service-kds-lane:first-child { padding-left: 0; }
+.service-kds-lane:last-child { padding-right: 0; border-right: 0; }
+.service-kds-cards { display: flex; flex: 1; flex-direction: column; gap: 12px; overflow: auto; padding: 0 0 12px; border-top: 1px solid var(--kds-border); }
+.service-kds-lane[data-selected="true"] .service-kds-cards { border-top: 2px solid var(--kds-blue); }
+.service-kds-card { display: flex; flex: none; flex-direction: column; padding: 18px 20px 20px; border: 1px solid var(--kds-border); border-top: 4px solid #94a3b8; border-radius: 6px; background: #fff; cursor: pointer; }
+.service-kds-card:first-child { margin-top: 2px; }
+.service-kds-card-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 10px; }
 .service-kds-card-top > :first-child { min-width: 0; overflow-wrap: anywhere; }
-.service-kds-card-top h3 { font-size: var(--kds-table-title); font-weight: 800; line-height: 1.15; overflow-wrap: anywhere; }
+.service-kds-card-top h3 { font-size: var(--kds-table-title); font-weight: 600; line-height: 1.2; letter-spacing: -.05em; }
 .service-kds-card-top h3 button { text-align: left; cursor: pointer; }
-.service-kds-card-top p { margin-top: 4px; color: var(--kds-muted); font-size: 13px; }
-.service-kds-card-time { text-align: right; white-space: nowrap; }
-.service-kds-card-time strong { font-size: calc(var(--kds-text) + 4px); font-variant-numeric: tabular-nums; }
-.service-kds-card-time small { margin-left: 4px; font-size: 12px; }
-.service-kds-card-time [data-grade="Slow"] { color: #92400e; }
-.service-kds-card-time [data-grade="Late"], .service-kds-allergies { color: #dc2626; }
-.service-kds-items { display: grid; gap: 8px; list-style: none; padding: 0; font-size: var(--kds-text); }
-.service-kds-items li { display: grid; grid-template-columns: minmax(36px, auto) minmax(0, 1fr); overflow-wrap: anywhere; align-items: baseline; gap: 6px; }
-.service-kds-items small { display: block; color: var(--kds-muted); font-size: .86em; }
-.service-kds-notes, .service-kds-allergies { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--kds-text); }
-.service-kds-card-action { margin-top: auto; }
+.service-kds-card-top p { margin-top: 2px; color: var(--kds-muted); font-size: 12.5px; }
+.service-kds-card-top .service-kds-card-time { flex: none; margin: 0; font-size: 15px; font-variant-numeric: tabular-nums; }
+.service-kds-card-time strong { margin-right: 7px; font-weight: 600; }
+.service-kds-ticket-allergies { display: grid; gap: 6px; padding-bottom: 10px; }
+.service-kds-allergy, .service-kds-note { font-size: calc(var(--kds-text) - 1px); font-weight: 400; white-space: pre-wrap; overflow-wrap: anywhere; }
+.service-kds-allergy { color: #dc2626; }
+.service-kds-allergy strong { font-weight: 700; }
+.service-kds-note { color: var(--kds-muted); }
+.service-kds-items { list-style: none; padding: 0; font-size: var(--kds-text); }
+.service-kds-items li { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 8px 0 10px; border-top: 1px solid #e2e8f0; overflow-wrap: anywhere; }
+.service-kds-items li > strong { font-size: calc(var(--kds-text) + 3px); font-weight: 600; white-space: nowrap; }
+.service-kds-items .service-kds-allergy, .service-kds-items .service-kds-note { padding-left: 10px; }
+.service-kds-items + .service-kds-note { padding: 0 0 8px 46px; }
+.service-kds-card-action { min-height: 56px; margin-top: 4px; }
 .service-kds-primary { border-color: var(--kds-blue); color: #fff; background: var(--kds-blue); }
 .service-kds-primary:hover:not(:disabled) { background: #0047d1; }
-.service-kds-empty, .service-kds-lane-empty { padding: 28px 16px; border: 1px dashed var(--kds-border); border-radius: 12px; color: var(--kds-muted); text-align: center; }
-.service-kds-empty h2 { color: var(--kds-ink); font-size: 24px; font-weight: 800; }
-.service-kds-alert { padding: 10px 14px; border-radius: 10px; color: #991b1b; background: #fef2f2; }
+.service-kds-empty { padding: 24px 0; color: var(--kds-muted); }
+.service-kds-empty h2 { color: var(--kds-ink); font-size: 18px; font-weight: 600; }
+.service-kds-lane-empty { padding-top: 56px; color: var(--kds-muted); }
+.service-kds-alert { flex: none; margin-top: 12px; padding: 10px 14px; border-radius: 6px; color: #991b1b; background: #fef2f2; }
 .service-kds-undo { position: fixed; z-index: 1; bottom: 20px; right: max(20px, 2.5vw); display: flex; align-items: center; gap: 12px; padding: 8px 10px 8px 14px; border: 1px solid var(--kds-border); border-radius: 12px; background: white; box-shadow: 0 4px 18px #0f172a26; }
 .service-kds-dialog {
   position: fixed;
@@ -134,46 +127,39 @@
 .service-kds-confirm { display: flex; flex-wrap: wrap; gap: 8px; }
 .service-kds-confirm h4 { width: 100%; }
 @media (min-width: 1600px) {
-  .service-kds { --kds-table-title: 32px; padding-inline: 42px; }
-  .service-kds-card { padding: 22px; }
+  .service-kds { --kds-table-title: 30px; padding-inline: 42px; }
 }
-@media (max-width: 1050px) {
-  .service-kds-header { grid-template-columns: minmax(0, 1fr) minmax(0, auto); min-height: 68px; gap: 12px 16px; }
-  .service-kds-identity { grid-column: 1; grid-row: 1; }
-  .service-kds-controls { grid-column: 2; grid-row: 1; }
-  .service-kds-tabs { grid-column: 1 / -1; grid-row: 2; justify-self: start; }
+@media (max-width: 1100px) {
+  .service-kds { padding: 12px 14px 0; }
+  .service-kds-header { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 42px 43px; gap: 0 16px; height: 98px; }
+  .service-kds-brand { display: contents; }
+  .service-kds-identity { min-width: 0; margin: 0; }
+  .service-kds-identity img { max-width: 140px; }
+  .service-kds-identity > p { font-size: 16px; }
+  .service-kds-views { grid-column: 1 / -1; grid-row: 2; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .service-kds-tools { grid-column: 2; grid-row: 1; height: 42px; }
+  .service-kds-preferences { height: 42px; }
+  .service-kds-network > span, .service-kds-wide { display: none; }
+  .service-kds-text-size select { width: 92px; letter-spacing: -.02em; }
+  .service-kds-unread { right: -14px; }
+  .service-kds .stock-bell-panel { position: fixed; top: 60px; right: 12px; }
+  .service-kds-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; margin-bottom: 10px; }
+  .service-kds-tabs button { justify-self: start; }
   .service-kds-board { grid-template-columns: minmax(0, 1fr); }
+  .service-kds-lane { padding: 0; border: 0; }
   .service-kds-lane[data-selected="false"] { display: none; }
-  .service-kds-card-action { min-height: 64px; }
+  .service-kds-card { padding: 14px; }
 }
-@media (max-width: 900px), (max-height: 500px) {
-  .service-kds { padding: 18px 14px; overflow-y: auto; }
-  .service-kds-header { display: flex; flex-direction: column; align-items: stretch; }
-  .service-kds-controls { order: 1; justify-content: start; }
-  .service-kds-tabs { order: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
-  .service-kds-tabs button { min-width: 0; padding-inline: 4px; }
-  .service-kds-board { flex: none; min-height: auto; }
-  .service-kds-lane { max-height: none; min-height: auto; }
+@media (max-width: 700px) {
+  .service-kds-header { grid-template-columns: minmax(0, 1fr); grid-template-rows: 42px auto 43px; height: auto; }
+  .service-kds-tools { grid-column: 1; grid-row: 2; flex-wrap: wrap; justify-content: space-between; height: auto; padding: 4px 0; }
+  .service-kds-views { grid-row: 3; margin-bottom: 12px; }
+  .service-kds-preferences { order: 1; flex: 1 1 100%; flex-wrap: wrap; height: auto; min-height: 42px; }
+}
+@media (max-width: 700px), (max-height: 500px) {
+  .service-kds { overflow-y: auto; }
+  .service-kds-content, .service-kds-board { flex: none; }
   .service-kds-cards { overflow: visible; }
-  .service-kds-card { min-height: 310px; }
-}
-
-.service-kds-stock-alerts { position: relative; }
-.service-kds-stock-alerts ul { position: absolute; right: 0; z-index: 3; width: min(280px, 86vw); max-height: 45dvh; overflow-y: auto; background: white; box-shadow: 0 4px 20px #0f172a26; padding: 12px; border: 1px solid #cbd5e1; border-radius: 10px; }
-.service-kds-stock-alerts li { padding: 6px 0; }
-.service-kds-stock-alerts li a { display: block; color: #0047c9; text-decoration: underline; }
-
-.service-kds-views { display: inline-flex; gap: 4px; }
-.service-kds-views [aria-current="page"] { color: #0055fe; border-color: #9bbdff; }
-.service-kds-recipes { min-height: 0; overflow-y: auto; flex: 1; }
-.service-kds-recipes .inventory-workspace { padding: 2px 4px 16px; }
-@media (max-width: 900px) { .service-kds-recipes { overflow: visible; flex: none; } }
-
-@media (max-width: 900px) {
-  .service-kds-controls { position: relative; }
-  .service-kds-stock-alerts { position: static; }
-  .service-kds-stock-alerts ul { inset: 100% auto auto 0; }
-}
-@media (max-width: 380px) {
-  .service-kds-tabs button { flex-direction: column; gap: 2px; }
+  .service-kds-recipes { overflow: visible; }
+  .service-kds-messages { height: 75dvh; min-height: 420px; flex: none; }
 }

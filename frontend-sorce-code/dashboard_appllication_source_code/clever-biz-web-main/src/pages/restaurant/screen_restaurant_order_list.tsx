@@ -932,6 +932,8 @@ const ScreenRestaurantOrderList = () => {
                         <p className="text-sm font-medium text-slate-900 line-clamp-1">{item.item_name || "Item"}</p>
                         {/* Handle both cases for price/qty location if structure varies */}
                         <p className="text-xs text-slate-500">Qty: {item.quantity}</p>
+                        {(item.allergies || item.allergy) && <p className="text-xs text-red-600"><strong>{item.allergies ? "Allergy:" : "Allergy flagged"}</strong> {item.allergies}</p>}
+                        {item.notes && <p className="text-xs text-slate-600">Note: {item.notes}</p>}
                       </div>
                       <p className="text-sm font-semibold text-[#0055FE]">{currencyCode} {item.price}</p>
                     </div>
@@ -954,6 +956,9 @@ const ScreenRestaurantOrderList = () => {
                 </div>
               )}
 
+              {selectedOrder.allergies && (
+                <p className="mt-4 text-sm text-red-600"><strong>Allergy:</strong> {selectedOrder.allergies}</p>
+              )}
               {/* Notes */}
               {visibleNotes && (
                 <div className="mt-4 bg-yellow-50 border border-yellow-100 p-3 rounded-lg">

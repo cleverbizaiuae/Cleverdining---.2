@@ -9,6 +9,7 @@ import { useOwner } from '@/context/ownerContext';
 import { getStaffLoginPath, MANAGER_DASHBOARD_BASES, MANAGER_DASHBOARD_PATHS } from '@/lib/auth';
 import { inventoryPath, useInventoryFeature, useInventoryScope } from './inventory';
 import StockBell from './StockBell';
+import { portalLabels } from './tableService';
 import {
   LayoutDashboard,
   ClipboardList,
@@ -243,7 +244,7 @@ const RestaurantLayout = () => {
       person={{ name: username, role: roleLabel }}
       title={title}
       hideTitle={title === 'Inventory' || title === 'Recipes'}
-      badge={inventoryPortal.toUpperCase()}
+      systemLabel={portalLabels[inventoryPortal]}
       actions={inventory.data?.enabled && <StockBell key={`${restaurantId}:${inventoryAccess.scope.userId}`} scope={inventoryAccess.scope} inventoryUrl={inventoryUrl} />}
       profile={<>
         <div className="hidden text-right sm:block"><p className="text-sm font-semibold text-slate-900">Welcome, {username}</p><p className="text-xs font-medium capitalize text-[#0055FE]">{roleLabel}</p></div>
@@ -251,7 +252,7 @@ const RestaurantLayout = () => {
           onKeyDown={(event) => { if (event.key === 'Escape') setProfileOpen(false); }}>
           <button type="button" aria-label="Open profile menu" aria-expanded={profileOpen} onClick={() => setProfileOpen(value => !value)}
             className="flex h-10 w-10 items-center justify-center rounded-[6px] border border-slate-200 bg-white text-sm font-semibold text-slate-500 hover:bg-slate-50">{initial}</button>
-          {profileOpen && <div className="portal-menu"><p className="truncate text-sm font-semibold text-slate-900">{username}</p><p className="text-xs capitalize text-slate-500">{roleLabel}</p></div>}
+          {profileOpen && <div className="portal-menu"><p className="truncate text-sm font-semibold text-slate-900">{username}</p><p className="text-xs capitalize text-slate-500">{roleLabel}</p><p className="mt-1 text-xs text-slate-500">{portalLabels[inventoryPortal]}</p></div>}
         </div>
       </>}
       contentClass="p-4 sm:p-6 lg:p-8"

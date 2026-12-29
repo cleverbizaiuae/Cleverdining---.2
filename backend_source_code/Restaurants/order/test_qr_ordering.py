@@ -6,10 +6,11 @@ from rest_framework.test import APIClient
 
 from accounts.models import ChefStaff, User
 from category.models import Category
+from customer.models import Customer, CustomerRestaurantLink
 from device.models import Device, GuestSession
 from item.models import Item
 from restaurant.models import BrandConfig, Restaurant
-from .models import Order, QrStationTicket, QrTicketTransition
+from .models import Order, OrderItem, QrStationTicket, QrTicketTransition
 
 
 class QrOrderingTests(TestCase):
@@ -33,7 +34,8 @@ class QrOrderingTests(TestCase):
         drinks = Category.objects.create(restaurant=cls.restaurant, Category_name='Drinks', menu_section='bar')
         unrelated = Category.objects.create(restaurant=cls.other, Category_name='Other')
         cls.food = Item.objects.create(restaurant=cls.restaurant, category=food, item_name='Pasta', price='25.00')
-        cls.drink = Item.objects.create(restaurant=cls.restaurant, category=drinks, item_name='Spritz', price='30.00')
+        cls.drink = Item.objects.create(restaurant=cls.restaurant, category=drinks, item_name='Spritz', price='30.00',
+                                        station_id='bar')
         cls.unrelated = Item.objects.create(restaurant=cls.other, category=unrelated, item_name='Other dish', price='50.00')
 
     def scan(self, data=None, token=None):
@@ -209,3 +211,54 @@ class QrOrderingTests(TestCase):
         self.assertEqual(self.scan().json()['session_token'], token)
         self.assertEqual(cashier.patch(f'/owners/orders/confirm-cash/{unpaid}/', format='json').status_code, 200)
         self.assertFalse(GuestSession.objects.get(session_token=token).is_active)
+
+    def board(self, user):
+        return self.station(user).get('/api/staff/qr/stations/').json()['tickets']
+
+    def test_items_follow_their_own_station_not_their_category(self):
+        Item.objects.filter(pk=self.food.pk).update(station_id='bar')
+        Item.objects.filter(pk=self.drink.pk).update(station_id='kitchen')
+        token = self.scan().json()['session_token']
+        self.assertEqual(self.ticket(token, self.order_payload()).status_code, 201)
+        self.assertEqual([line['name'] for line in self.board(self.chef)[0]['items']], ['Spritz'])
+        self.assertEqual([line['name'] for line in self.board(self.bar)[0]['items']], ['Pasta'])
+        Restaurant.objects.filter(pk=self.restaurant.pk).update(has_bar=False)
+        payload = {**self.order_payload(), 'order_items': [{'item': self.food.pk, 'quantity': 1}]}
+        self.assertEqual([row['stationId'] for row in self.ticket(token, payload).json()['station_tickets']], ['kitchen'])
+
+    def test_allergies_and_notes_reach_the_station(self):
+        token = self.scan().json()['session_token']
+        self.client.post('/api/customer/qr/contact/', {'name': 'Fixture', 'phone': '+971 50 123', 'consent': True}, format='json',
+                         HTTP_X_GUEST_SESSION_TOKEN=token)
+        guest = Customer.objects.create(phone='+97150123', name='Fixture')
+        CustomerRestaurantLink.objects.create(customer=guest, restaurant=self.other, dietary='Private to the other restaurant')
+        payload = self.order_payload()
+        payload['allergies'] = 'Table shares a nut allergy'
+        payload['order_items'] = [
+            {'item': self.food.pk, 'quantity': 1, 'allergies': 'Peanuts', 'allergy': True},
+            {'item': self.food.pk, 'quantity': 1, 'allergy': True},
+            {'item': self.food.pk, 'quantity': 1, 'notes': 'No onion'},
+            {'item': self.drink.pk, 'quantity': 1, 'notes': 'No ice'},
+        ]
+        self.assertEqual(self.ticket(token, payload).status_code, 201)
+        ticket = self.board(self.chef)[0]
+        self.assertEqual([(line['allergies'], line['allergy'], line['notes']) for line in ticket['items']],
+                         [('Peanuts', True, ''), ('', True, ''), ('', False, 'No onion')])
+        self.assertEqual((ticket['allergies'], ticket['notes']), ('Table shares a nut allergy', 'Share'))
+        self.assertEqual(ticket['guestAllergies'], '')
+        CustomerRestaurantLink.objects.create(customer=guest, restaurant=self.restaurant, dietary='Sesame')
+        self.assertEqual(self.board(self.chef)[0]['guestAllergies'], 'Sesame')
+        drink = self.board(self.bar)[0]
+        self.assertEqual((drink['guestAllergies'], drink['items'][0]['notes']), ('Sesame', 'With food · No ice'))
+        detail = self.station(self.chef).get(f"/api/staff/qr/stations/{ticket['id']}/").json()
+        self.assertEqual(detail['guestAllergies'], 'Sesame')
+
+    def test_ticket_without_items_is_left_out(self):
+        token = self.scan().json()['session_token']
+        body = self.ticket(token, self.order_payload()).json()
+        OrderItem.objects.filter(order_id=body['id'], station_id='bar').delete()
+        self.assertEqual(self.board(self.bar), [])
+        kitchen = next(row['id'] for row in body['station_tickets'] if row['stationId'] == 'kitchen')
+        for status in ('preparing', 'ready'):
+            self.station(self.chef).patch(f'/api/staff/qr/stations/{kitchen}/status/', {'status': status}, format='json')
+        self.assertEqual(Order.objects.get(pk=body['id']).status, 'served')

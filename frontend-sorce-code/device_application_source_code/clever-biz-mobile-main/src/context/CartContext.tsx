@@ -7,10 +7,11 @@ import {
 import { getTableIdentity, TABLE_NAME, TABLE_NUMBER } from "../lib/tableIdentity";
 import { getDiscountPercent, toSafeNumber } from "../utils/pricing";
 import type { PreparationTimeSource } from "../utils/preparationTime";
+import { addCartLine, cartLineKey, type CartLineRequest } from "./cart-lines";
 
 export { TABLE_NAME, TABLE_NUMBER };
 
-export type CartItem = PreparationTimeSource & {
+export type CartItem = PreparationTimeSource & CartLineRequest & {
   id: number;
   item_name: string;
   price: string;
@@ -32,9 +33,9 @@ type CartContextType = {
   cart: CartItem[];
   addToCart: (item: Omit<CartItem, "quantity">, quantity?: number) => Promise<boolean>;
   reconcileCartWithMenu: (items: Omit<CartItem, "quantity">[], restaurantId?: number | null) => void;
-  removeFromCart: (id: number) => void;
-  incrementQuantity: (id: number) => void;
-  decrementQuantity: (id: number) => void;
+  removeFromCart: (line: CartItem) => void;
+  incrementQuantity: (line: CartItem) => void;
+  decrementQuantity: (line: CartItem) => void;
   clearCart: () => void;
 };
 
@@ -79,6 +80,9 @@ const sanitizeCartItems = (raw: unknown): CartItem[] => {
         preparation_time_max: entry.preparation_time_max,
         preparation_time: entry.preparation_time,
         estimated_preparation_time: entry.estimated_preparation_time,
+        notes: String(entry.notes || ""),
+        allergies: String(entry.allergies || ""),
+        allergy: Boolean(entry.allergy),
         quantity: Number.isInteger(quantity) && quantity > 0 ? quantity : 1,
       } as CartItem;
     })
@@ -172,16 +176,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
     };
 
     // Optimistic update
-    setCart((prev) => {
-      const existing = prev.find((i) => i.id === normalizedItem.id);
-      if (existing) {
-        return prev.map((i) =>
-          i.id === normalizedItem.id ? { ...i, quantity: i.quantity + safeQuantity } : i
-        );
-      } else {
-        return [...prev, { ...normalizedItem, quantity: safeQuantity }];
-      }
-    });
+    setCart((prev) => addCartLine(prev, { ...normalizedItem, quantity: safeQuantity }));
 
     // Server sync
     const sessionToken = localStorage.getItem("guest_session_token");
@@ -208,7 +203,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
       const next = current.flatMap((cartItem) => {
         const liveItem = availableById.get(cartItem.id);
         if (liveItem) {
-          return [{ ...liveItem, quantity: cartItem.quantity } as CartItem];
+          const { quantity, notes, allergies, allergy } = cartItem;
+          return [{ ...liveItem, quantity, notes, allergies, allergy } as CartItem];
         }
 
         const belongsToCurrentRestaurant =
@@ -229,29 +225,28 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
     });
   }, []);
 
-  const removeFromCart = React.useCallback(async (id: number) => {
-    clearPendingUpsellAcceptances([id]);
-    setCart((prev) => {
-      const target = prev.find((i) => i.id === id);
-      if (target?.category) {
-        trackUpsellCategoryRemoved(target.category);
-      }
-      return prev.filter((i) => i.id !== id);
-    });
+  const removeFromCart = React.useCallback(async (line: CartItem) => {
+    const key = cartLineKey(line);
+    // The dish can still be in the cart on another line with a different request.
+    if (!cart.some((i) => i.id === line.id && cartLineKey(i) !== key)) {
+      clearPendingUpsellAcceptances([line.id]);
+      if (line.category) trackUpsellCategoryRemoved(line.category);
+    }
+    setCart((prev) => prev.filter((i) => cartLineKey(i) !== key));
     // Note: Backend doesn't have remove item endpoint yet.
-  }, []);
+  }, [cart]);
 
-  const incrementQuantity = React.useCallback(async (id: number) => {
+  const incrementQuantity = React.useCallback(async (line: CartItem) => {
     setCart((prev) =>
       prev.map((i) =>
-        i.id === id ? { ...i, quantity: i.quantity + 1 } : i
+        cartLineKey(i) === cartLineKey(line) ? { ...i, quantity: i.quantity + 1 } : i
       )
     );
 
     const sessionToken = localStorage.getItem("guest_session_token");
     if (sessionToken) {
       void axiosInstance.post("/api/customer/cart/add_item/", {
-          item_id: id,
+          item_id: line.id,
           quantity: 1
         }).catch((error) => {
           console.warn("Server cart sync failed after local increment", error);
@@ -259,10 +254,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   }, []);
 
-  const decrementQuantity = React.useCallback(async (id: number) => {
+  const decrementQuantity = React.useCallback(async (line: CartItem) => {
     setCart((prev) =>
       prev.map((i) =>
-        i.id === id && i.quantity > 1
+        cartLineKey(i) === cartLineKey(line) && i.quantity > 1
           ? { ...i, quantity: i.quantity - 1 }
           : i
       )

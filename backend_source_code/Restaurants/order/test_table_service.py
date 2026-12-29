@@ -7,7 +7,8 @@ from rest_framework.test import APIClient
 
 from accounts.models import ChefStaff, User
 from category.models import Category
-from device.models import Device
+from customer.models import Customer, CustomerRestaurantLink
+from device.models import Device, Reservation
 from item.models import Item
 from restaurant.models import BrandConfig, Restaurant
 from .models import Order, OrderItem, ServiceTableSession, ServiceTicket
@@ -252,3 +253,17 @@ class TableServiceTests(TestCase):
         self.assertEqual(admin.patch(path, {'hasBar': True}, format='json').status_code, 200)
         restored = owner.get('/owners/chef-staff/').json()['results']
         self.assertTrue(any(member['email'] == details['email'] for member in restored))
+
+    def test_station_shows_booked_guest_allergies_and_skips_empty_tickets(self):
+        guest = Customer.objects.create(phone='+971500000001', name='Booked guest')
+        CustomerRestaurantLink.objects.create(customer=guest, restaurant=self.restaurant, dietary='Shellfish')
+        booking = Reservation.objects.create(
+            restaurant=self.restaurant, device=self.table, customer_name='Booked guest', guest_no=2, cell_number='971500000001',
+            reservation_time=timezone.now(), status='seated', actual_seated_time=timezone.now() - timedelta(days=1),
+        )
+        ticket = self.send(self.draft(self.food_item))['orderId']
+        self.assertEqual(self.snapshot(self.chef)['tickets'][0]['guestAllergies'], '')
+        Reservation.objects.filter(pk=booking.pk).update(actual_seated_time=timezone.now())
+        self.assertEqual(self.snapshot(self.chef)['tickets'][0]['guestAllergies'], 'Shellfish')
+        ServiceTicket.objects.get(pk=ticket).lines.all().delete()
+        self.assertEqual(self.snapshot(self.chef)['tickets'], [])

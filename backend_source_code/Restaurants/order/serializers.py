@@ -1,10 +1,10 @@
 from rest_framework import serializers
 from .models import Order, OrderItem, Cart, CartItem, QrStationTicket
 from item.models import Item
-from category.models import Category
 from restaurant.models import Restaurant
 from restaurant.inventory_stock import snapshots_for
 from .schema_guard import ensure_order_notes_column
+from .service_orders import station_for
 from decimal import Decimal
 from django.db.models import Sum
 from django.db import transaction
@@ -17,7 +17,7 @@ class OrderItemSerializer(serializers.ModelSerializer):
     
     class Meta:
         model = OrderItem
-        fields = ['item_id', 'item_name', 'quantity', 'price', 'image']
+        fields = ['item_id', 'item_name', 'quantity', 'price', 'image', 'notes', 'allergies', 'allergy']
     
     def get_image(self, obj):
         if obj.item and obj.item.image1:
@@ -38,9 +38,12 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
 class OrderItemCreateSerializer(serializers.ModelSerializer):
     quantity = serializers.IntegerField(min_value=1, max_value=100)
+    notes = serializers.CharField(max_length=1000, allow_blank=True, default='')
+    allergies = serializers.CharField(max_length=1000, allow_blank=True, default='')
+
     class Meta:
         model = OrderItem
-        fields = ['item', 'quantity']
+        fields = ['item', 'quantity', 'notes', 'allergies', 'allergy']
 
 
 class UpsellAcceptanceCreateSerializer(serializers.Serializer):
@@ -55,6 +58,7 @@ class UpsellAcceptanceCreateSerializer(serializers.Serializer):
 class OrderCreateSerializerFixed(serializers.ModelSerializer):
     order_items = OrderItemCreateSerializer(many=True, allow_empty=False, max_length=100)
     notes = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=4000)
+    allergies = serializers.CharField(required=False, allow_blank=True, max_length=2000)
     special_request = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, max_length=4000)
     request_id = serializers.UUIDField(required=False, write_only=True)
     upsell_session_id = serializers.CharField(required=False, allow_blank=True, max_length=120, write_only=True)
@@ -67,6 +71,7 @@ class OrderCreateSerializerFixed(serializers.ModelSerializer):
             'restaurant',
             'order_items',
             'notes',
+            'allergies',
             'special_request',
             'request_id',
             'upsell_session_id',
@@ -97,7 +102,7 @@ class OrderCreateSerializerFixed(serializers.ModelSerializer):
         order = Order.objects.create(**validated_data)
         total = Decimal('0.00')
         today = restaurant.service_date()
-        catalog = Item.objects.select_related('category').filter(restaurant=restaurant, pk__in=[
+        catalog = Item.objects.filter(restaurant=restaurant, pk__in=[
             entry['item'].pk for entry in order_items_data
         ]).in_bulk()
         lines = []
@@ -120,10 +125,11 @@ class OrderCreateSerializerFixed(serializers.ModelSerializer):
                 discount_amount = (item.price * item.discount_percentage) / 100
                 final_price = item.price - discount_amount
             
-            station = Item.Station.BAR if restaurant.has_bar and item.category.menu_section == Category.MenuSection.BAR else Item.Station.KITCHEN
             final_price = final_price.quantize(Decimal('0.01'))
-            lines.append(OrderItem(order=order, item=item, quantity=quantity, price=final_price, station_id=station,
-                                   item_name_snapshot=item.item_name, recipe_snapshot=snapshots.get(item.pk)))
+            lines.append(OrderItem(order=order, item=item, quantity=quantity, price=final_price, station_id=station_for(item, restaurant),
+                                   item_name_snapshot=item.item_name, recipe_snapshot=snapshots.get(item.pk),
+                                   notes=item_data['notes'], allergies=item_data['allergies'],
+                                   allergy=item_data.get('allergy', False) or bool(item_data['allergies'])))
             total += final_price * quantity
 
         OrderItem.objects.bulk_create(lines)
@@ -297,7 +303,7 @@ class OrderDetailSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Order
-        fields = ['id', 'order_items', 'station_tickets', 'status','payment_status','total_price', 'amount_paid', 'amountPaid', 'remaining_amount', 'remainingAmount', 'is_fully_paid', 'isFullyPaid', 'is_partially_paid', 'isPartiallyPaid', 'bill_payment_status', 'payment_progress', 'tip_amount', 'tip_type', 'notes', 'special_request', 'is_walk_in', 'isWalkIn', 'created_time', 'updated_time', 'device', 'restaurant','device_name', 'device_table_name', 'payments', 'restaurant_name', 'currency', 'google_review_url']
+        fields = ['id', 'order_items', 'station_tickets', 'status','payment_status','total_price', 'amount_paid', 'amountPaid', 'remaining_amount', 'remainingAmount', 'is_fully_paid', 'isFullyPaid', 'is_partially_paid', 'isPartiallyPaid', 'bill_payment_status', 'payment_progress', 'tip_amount', 'tip_type', 'notes', 'allergies', 'special_request', 'is_walk_in', 'isWalkIn', 'created_time', 'updated_time', 'device', 'restaurant','device_name', 'device_table_name', 'payments', 'restaurant_name', 'currency', 'google_review_url']
 
 class CartItemSerializer(serializers.ModelSerializer):
     item_name = serializers.CharField(source='item.item_name', read_only=True)

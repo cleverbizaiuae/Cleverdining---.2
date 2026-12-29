@@ -17,6 +17,8 @@ import {
 import { getUpsellExcludedItemIds } from "../lib/upsellSession";
 import { getEffectiveItemPrice, getLineTotal, hasItemDiscount } from "../utils/pricing";
 import { getPreparationTimeLabel } from "../utils/preparationTime";
+import { addCartLine, REQUEST_MAX_LENGTH, toLineRequest } from "../context/cart-lines";
+import { AllergyCheckbox } from "./RequestFields";
 
 interface ModalProps {
   isOpen: boolean;
@@ -65,6 +67,8 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
   const [loadError, setLoadError] = useState(false);
   const [showVideo, setShowVideo] = useState(false);
   const [quantity, setQuantity] = useState(1);
+  const [request, setRequest] = useState("");
+  const [isAllergy, setIsAllergy] = useState(false);
   const [isImageLoading, setIsImageLoading] = useState(true);
   const [isAddingToCart, setIsAddingToCart] = useState(false);
   const { cart, addToCart } = useCart();
@@ -128,6 +132,11 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
       cancelled = true;
     };
   }, [isOpen, itemId, initialItem]);
+
+  useEffect(() => {
+    setRequest("");
+    setIsAllergy(false);
+  }, [isOpen, itemId]);
 
   useEffect(() => {
     if (!isOpen || !hasValidItem) return;
@@ -210,6 +219,7 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
       preparation_time_max: item.preparation_time_max,
       preparation_time: item.preparation_time,
       estimated_preparation_time: item.estimated_preparation_time,
+      ...toLineRequest(request, isAllergy),
     };
 
     const added = await addToCart(cartItem, quantity);
@@ -220,14 +230,7 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
     }
     showAddedToCartToast(quantity, item.item_name || "Item");
 
-    const existingCartItem = cart.find((entry) => entry.id === cartItem.id);
-    const nextCart = existingCartItem
-      ? cart.map((entry) =>
-          entry.id === cartItem.id
-            ? { ...entry, quantity: entry.quantity + quantity }
-            : entry
-        )
-      : [...cart, { ...cartItem, quantity }];
+    const nextCart = addCartLine(cart, { ...cartItem, quantity });
     const metrics = summarizeCart(nextCart);
     const addedDetail = {
       item: cartItem,
@@ -377,6 +380,18 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
               <p className="text-base text-muted-foreground leading-relaxed max-w-md mx-auto">
                 {loadError ? "Could not load this item. Please close and try again." : item?.description || "No description available for this item."}
               </p>
+            </div>
+            <div className="mt-4 space-y-2">
+              <label className="block text-xs font-medium text-foreground">
+                Allergies or special requests
+                <textarea
+                  value={request}
+                  maxLength={REQUEST_MAX_LENGTH}
+                  onChange={(event) => setRequest(event.target.value)}
+                  className="mt-2 block h-20 w-full resize-y rounded-xl border border-border bg-background px-3 py-2 text-base font-normal text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+                />
+              </label>
+              <AllergyCheckbox checked={isAllergy} onChange={setIsAllergy} />
             </div>
           </div>
 
