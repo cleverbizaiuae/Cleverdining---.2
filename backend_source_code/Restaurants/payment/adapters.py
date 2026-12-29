@@ -619,7 +619,6 @@ class PaymeAdapter(PaymentAdapter):
         }
 
     def verify_payment(self, data):
-        payment_status = str(data.get("status") or "").lower()
         transaction_id = (
             data.get("transaction_id")
             or data.get("payment_id")
@@ -629,20 +628,7 @@ class PaymeAdapter(PaymentAdapter):
         if not transaction_id:
             raise ValidationError("Transaction ID is required")
 
-        if payment_status in {"completed", "paid", "success", "succeeded"}:
-            amount = data.get("amount")
-            try:
-                amount = float(amount) if amount is not None else None
-            except (TypeError, ValueError):
-                amount = None
-            return {
-                "status": "completed",
-                "transaction_id": str(transaction_id),
-                "amount": amount,
-            }
-        if payment_status in {"failed", "cancelled", "canceled"}:
-            return {"status": "failed", "transaction_id": str(transaction_id)}
-
+        # The status always comes from Payme, never from the incoming data.
         api_base = (getattr(settings, "PAYME_API_BASE_URL", "") or "").rstrip("/")
         if api_base:
             headers = {
@@ -678,13 +664,19 @@ class PaymeAdapter(PaymentAdapter):
         return {"status": "pending", "transaction_id": str(transaction_id)}
 
     def verify_webhook(self, request):
-        data = request.data if hasattr(request, "data") else json.loads(request.body)
+        # Read the raw body, not request.data: the webhook log hashes it afterwards.
+        try:
+            data = json.loads(request.body)
+        except ValueError:
+            raise ValidationError("Invalid Payme webhook payload")
         webhook_secret = getattr(settings, "PAYME_WEBHOOK_SECRET", None)
         signature = (
             request.headers.get("X-Payme-Signature")
             or request.headers.get("Payme-Signature")
         )
-        if webhook_secret and signature:
+        if webhook_secret:
+            if not signature:
+                raise ValidationError("Missing Payme webhook signature")
             computed = hmac.new(
                 webhook_secret.encode("utf-8"),
                 request.body,
@@ -870,22 +862,18 @@ class PayTabsAdapter(PaymentAdapter):
 
     def verify_payment(self, data):
         data = data if isinstance(data, dict) else {}
-        payment_result = data.get('payment_result', {})
         transaction_id = (
             data.get('tran_ref')
             or data.get('tranRef')
             or data.get('session_id')
             or data.get('transaction_id')
         )
+        if not transaction_id:
+            raise ValidationError("Transaction ID is required")
 
-        response_status = (
-            data.get('respStatus')
-            or data.get('response_status')
-            or payment_result.get('response_status')
-        )
-        if transaction_id and (data.get('_verify_with_provider') or not response_status):
-            data = self._query_transaction(transaction_id)
-            payment_result = data.get('payment_result', {})
+        # The status always comes from PayTabs, never from the incoming data.
+        data = self._query_transaction(transaction_id)
+        payment_result = data.get('payment_result') or {}
 
         response_status = (
             data.get('respStatus')
@@ -924,25 +912,15 @@ class PayTabsAdapter(PaymentAdapter):
         }
 
     def verify_webhook(self, request):
-        # 1. Inputs
-        server_key = self.gateway.get_decrypted_secret()
-        data = request.data # DRF parses JSON body
-
-        # 2. Validation
-        # PayTabs sends the signature in the header or we can verify the transaction status
-        # For simple integration, we verify the cart_id and status matches.
-        
-        payment_result = data.get('payment_result', {})
-        
-        if payment_result.get('response_status') == 'A': # A = Authorized/ECaptured
-             return {
-                'status': 'completed',
-                'transaction_id': data.get('tran_ref'),
-                'amount': data.get('cart_amount'),
-                'meta': data
-             }
-        
-        return {'status': 'failed'}
+        # The body only tells us which payment to look up at PayTabs.
+        # Read the raw body, not request.data: the webhook log hashes it afterwards.
+        try:
+            data = json.loads(request.body)
+        except ValueError:
+            raise ValidationError("Invalid PayTabs webhook payload")
+        tran_ref = data.get('tran_ref') if isinstance(data, dict) else None
+        result = self.verify_payment({'tran_ref': tran_ref})
+        return {**result, 'meta': {}}
 
 
 class ProviderFrameworkAdapter(PaymentAdapter):

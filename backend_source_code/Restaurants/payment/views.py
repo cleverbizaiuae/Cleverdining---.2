@@ -18,7 +18,7 @@ from channels.layers import get_channel_layer
 from order.serializers import OrderDetailSerializer
 from message.models import ChatMessage
 from restaurant.region_config import get_region_config
-from .split_bill import build_bill_summary, mark_payment_failed
+from .split_bill import build_bill_summary
 from .schema_guard import ensure_payment_schema
 from .recovery import reconcile_legacy_stripe_gateway
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -692,11 +692,7 @@ class PayTabsReturnView(APIView):
             return self._failed_redirect(reason='checkout_not_found')
 
         try:
-            verification = PaymentService.verify_payment(payment, {
-                **data,
-                'tran_ref': tran_ref,
-                '_verify_with_provider': True,
-            })
+            verification = PaymentService.verify_payment(payment, {'tran_ref': tran_ref})
         except ValidationError:
             return self._failed_redirect(
                 payment,
@@ -749,7 +745,7 @@ class PaymeReturnView(APIView):
                 data[key] = request.query_params.get(key)
         return data
 
-    def _redirect_failed(self, reason="payme_failed"):
+    def _redirect_failed(self, reason="payme_failed", payment_state="failed"):
         payment = getattr(self, "_current_payment", None)
         cancel_url = _payment_client_url(
             payment,
@@ -757,7 +753,7 @@ class PaymeReturnView(APIView):
             'https://officialcleverdiningcustomer.netlify.app/dashboard/orders/',
         ) if payment else 'https://officialcleverdiningcustomer.netlify.app/dashboard/orders/'
         return redirect(
-            _append_redirect_query(cancel_url, payment='failed', reason=reason)
+            _append_redirect_query(cancel_url, payment=payment_state, reason=reason)
         )
 
     def _redirect_success(self, txn):
@@ -788,29 +784,17 @@ class PaymeReturnView(APIView):
             return self._redirect_failed("checkout_not_found")
         self._current_payment = payment
 
-        status_value = str(data.get("status") or "").lower()
-        if status_value in {"paid", "success", "succeeded", "completed"}:
-            verification_payload = {
-                "transaction_id": transaction_id,
-                "status": "completed",
-                "amount": data.get("amount"),
-            }
-            PaymentService.verify_payment(payment, verification_payload)
+        try:
+            verification = PaymentService.verify_payment(payment, {"transaction_id": transaction_id})
+        except ValidationError:
+            return self._redirect_failed("verification_unavailable", payment_state="pending")
+
+        verified_status = str(verification.get("status") or "").lower()
+        if verified_status == "completed":
             return self._redirect_success(transaction_id)
-
-        # Fallback verification when status is missing or unknown in redirect payload.
-        if not status_value:
-            verification_result = PaymentService.verify_payment(
-                payment,
-                {"transaction_id": transaction_id},
-            )
-            if verification_result.get("status") == "completed":
-                return self._redirect_success(transaction_id)
-
-        payment.status = "failed"
-        payment.save(update_fields=["status", "updated_at"])
-        mark_payment_failed(payment)
-        return self._redirect_failed(status_value or "payme_failed")
+        if verified_status in {"failed", "declined", "cancelled", "canceled"}:
+            return self._redirect_failed()
+        return self._redirect_failed("payment_pending", payment_state="pending")
 
     def get(self, request):
         return self.post(request)
