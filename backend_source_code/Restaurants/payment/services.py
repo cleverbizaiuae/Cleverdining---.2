@@ -748,7 +748,13 @@ class PaymentService:
         else:
             raise ValidationError("Gateway configuration not found")
 
-        verification_result = adapter.verify_payment(data)
+        # Look up this payment's own provider reference. The caller's data must
+        # not choose the reference, the status or the amount.
+        reference = payment.transaction_id or payment.stripe_payment_intent_id
+        verification_result = adapter.verify_payment({
+            'transaction_id': reference,
+            'session_id': reference,
+        })
         
         if verification_result.get('status') == 'completed':
             return PaymentService._finalize_completed_payment(payment, verification_result)
@@ -888,7 +894,11 @@ class PaymentService:
     def _apply_webhook_result(provider, restaurant_id, result):
         if result and result.get('status') == 'completed':
             transaction_id = result.get('transaction_id')
-            payment = Payment.objects.filter(transaction_id=transaction_id).first()
+            payment = Payment.objects.filter(
+                transaction_id=transaction_id,
+                restaurant_id=restaurant_id,
+                provider=provider,
+            ).first()
             if not payment:
                 meta = result.get('meta') or {}
                 bill_id = meta.get('bill_id')
@@ -913,7 +923,11 @@ class PaymentService:
                 PaymentService._finalize_completed_payment(payment, result, already_verified=True)
         elif result and str(result.get('status') or '').lower() in {'failed', 'declined', 'cancelled', 'canceled'}:
             transaction_id = result.get('transaction_id')
-            payment = Payment.objects.filter(transaction_id=transaction_id).first() if transaction_id else None
+            payment = Payment.objects.filter(
+                transaction_id=transaction_id,
+                restaurant_id=restaurant_id,
+                provider=provider,
+            ).first() if transaction_id else None
             if payment:
                 payment.status = "failed"
                 payment.raw_response = _json_safe(result)

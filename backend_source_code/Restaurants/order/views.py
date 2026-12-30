@@ -266,7 +266,13 @@ class ConfirmCashPaymentAPIView(APIView):
             if hasattr(request.user, 'role') and request.user.role == 'owner':
                 order = Order.objects.get(pk=pk, restaurant__owner=request.user)
             else:
-                order = Order.objects.get(pk=pk) # Permission class handles access
+                order = Order.objects.get(
+                    pk=pk,
+                    restaurant_id__in=ChefStaff.objects.filter(
+                        user=request.user,
+                        action='accepted',
+                    ).values('restaurant_id'),
+                )
         except Order.DoesNotExist:
              return Response({"error": "Order not found"}, status=status.HTTP_404_NOT_FOUND)
 
