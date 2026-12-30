@@ -58,18 +58,24 @@ class CashConfirmationAccessTests(TestCase):
         self.assertEqual(order.payment_status, "pending_cash")
         self.assertFalse(Payment.objects.filter(order=order).exists())
 
-    def test_staff_can_confirm_their_own_restaurants_order(self):
-        response = self.confirm(self.staff("member"), self.order)
+    def assert_member_can_confirm(self, action):
+        response = self.confirm(self.staff("member", action), self.order)
         self.assertEqual(response.status_code, 200)
         self.order.refresh_from_db()
         self.assertEqual(self.order.payment_status, "paid")
+
+    def test_accepted_staff_can_confirm_their_own_restaurants_order(self):
+        self.assert_member_can_confirm("accepted")
+
+    def test_active_staff_can_confirm_their_own_restaurants_order(self):
+        self.assert_member_can_confirm("active")
 
     def test_staff_cannot_confirm_another_restaurants_order(self):
         response = self.confirm(self.staff("outsider"), self.other_order)
         self.assertEqual(response.status_code, 404)
         self.assert_untouched(self.other_order)
 
-    def test_staff_without_an_accepted_role_cannot_confirm(self):
+    def test_staff_without_a_working_role_cannot_confirm(self):
         for action in ("pending", "hold"):
             with self.subTest(action=action):
                 response = self.confirm(self.staff(f"role-{action}", action), self.order)
