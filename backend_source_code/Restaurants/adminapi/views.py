@@ -15,6 +15,7 @@ from datetime import datetime
 from rest_framework.pagination import PageNumberPagination
 from accounts.permissions import IsSuperAdmin
 from restaurant.region_config import SUPPORTED_REGIONS
+from rest_framework.permissions import IsAuthenticated
 
 class ChefAndStaffPagination(PageNumberPagination):
     page_size = 2
@@ -190,7 +191,7 @@ class RestaurantViewSet(ModelViewSet):
 
 
 
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
 from django.db import DatabaseError
 import traceback
@@ -201,8 +202,7 @@ from .serializers import IntegrationSerializer
 
 
 class IntegrationAPIView(APIView):
-    authentication_classes = []
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, IsSuperAdmin]
 
     def get(self, request):
         ensure_adminapi_schema()
@@ -230,8 +230,7 @@ class IntegrationAPIView(APIView):
 
 
 class IntegrationDetailAPIView(APIView):
-    authentication_classes = []
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated, IsSuperAdmin]
 
     def get_object(self, pk):
         ensure_adminapi_schema()

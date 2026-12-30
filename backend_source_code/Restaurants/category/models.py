@@ -6,6 +6,10 @@ from django.utils.text import slugify
 
 
 class Category(models.Model):
+    class MenuSection(models.TextChoices):
+        MENU = "menu", "Menu"
+        BAR = "bar", "Bar"
+
     CATEGORY_TYPE_CHOICES = [
         ("main", "Main"),
         ("drink", "Drink"),
@@ -15,8 +19,8 @@ class Category(models.Model):
     ]
 
     restaurant = models.ForeignKey(Restaurant, on_delete=models.CASCADE, related_name='categories')
-    Category_name = models.CharField(max_length=100)
-    slug = models.SlugField(max_length=100)
+    Category_name = models.CharField(max_length=120)
+    slug = models.SlugField(max_length=120)
     image = models.ImageField(upload_to='media/category_images/', null=True, blank=True)
     icon = models.CharField(max_length=50, blank=True, null=True)
     icon_image = models.ImageField(upload_to='media/category_icons/', null=True, blank=True)
@@ -27,6 +31,7 @@ class Category(models.Model):
         db_index=True,
     )
     display_order = models.PositiveIntegerField(default=0, db_index=True)
+    menu_section = models.CharField(max_length=4, choices=MenuSection.choices, default=MenuSection.MENU)
     
     # Hierarchical fields
     parent_category = models.ForeignKey('self', null=True, blank=True, on_delete=models.CASCADE, related_name='subcategories')

@@ -10,17 +10,13 @@ from django.core.mail import send_mail
 from django.conf import settings
 from rest_framework import serializers
 from .models import Device,Reservation
-from .serializers import DeviceSerializer,ReservationSerializer,ReservationStatusUpdateSerializer,ReservationUpdateSerializer
-from .reservation_services import (
-    ReservationConflictError,
-    available_slots,
-    available_tables,
-    conflicting_reservation,
-    create_for_device,
-    reservation_end,
-    reschedule,
+from .serializers import DeviceSerializer, ReservationSerializer, ReservationUpdateSerializer
+from .session_services import (
+    GUEST_SESSION_LIFETIME,
+    expire_inactive_guest_sessions,
+    occupied_device_count,
+    session_has_active_order,
 )
-from .session_services import expire_inactive_guest_sessions, occupied_device_count
 from accounts.models import User
 from restaurant.models import Restaurant
 from .paginations import DevicePagination,ReservationPagination
@@ -35,7 +31,8 @@ from django.utils.dateparse import parse_date, parse_datetime
 from core.filter_backends import SchemaSafeDjangoFilterBackend as DjangoFilterBackend
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
-from django.db.models import Q
+from django.db.models import Avg, Count, Q
+from django.db.models.functions import ExtractHour
 from django.utils import timezone as django_timezone
 from django.utils.timezone import now
 from asgiref.sync import async_to_sync
@@ -43,6 +40,18 @@ from channels.layers import get_channel_layer
 from django.db import transaction
 import uuid
 from .models import Device, Reservation, GuestSession
+from .reservation_services import (
+    OCCUPYING_STATUSES,
+    ReservationConflictError,
+    ReservationRuleError,
+    available_slots,
+    available_tables,
+    conflicting_reservation,
+    create_reservation_for_device,
+    default_duration,
+    parse_bool,
+    reservation_end,
+)
 
 channel_layer = get_channel_layer()
 logger = logging.getLogger(__name__)
@@ -110,8 +119,18 @@ def _no_restaurant_response():
         status=status.HTTP_403_FORBIDDEN,
     )
 
+
+def _reservation_error(exc):
+    payload = {'error': str(exc), 'code': exc.code}
+    if isinstance(exc, ReservationConflictError):
+        payload.update({'conflict': True, 'reservationId': exc.reservation_id})
+        return Response(payload, status=status.HTTP_409_CONFLICT)
+    return Response(payload, status=status.HTTP_400_BAD_REQUEST)
+
+
 class ResolveTableView(APIView):
     permission_classes = [AllowAny]
+    private_guest = False
 
     @transaction.atomic
     def post(self, request):
@@ -132,112 +151,83 @@ class ResolveTableView(APIView):
         if not any([device_id, table_token, table_name, table_number]):
             return Response({'error': 'Missing required parameters'}, status=status.HTTP_400_BAD_REQUEST)
 
+        tables = Device.objects.filter(action='active', restaurant__status='active')
         try:
-            device = None
+            if restaurant_id:
+                tables = tables.filter(restaurant_id=int(restaurant_id))
+            if table_token and restaurant_id:
+                candidates = tables.filter(table_token=uuid.UUID(table_token))
+            elif device_id:
+                candidates = tables.filter(pk=int(device_id)) if device_id.isdecimal() else tables.filter(uuid=uuid.UUID(device_id))
+            elif restaurant_id and table_number:
+                candidates = tables.filter(table_number__iexact=table_number)
+            elif restaurant_id and table_name:
+                candidates = tables.filter(table_name__iexact=table_name)
+            else:
+                candidates = tables.none()
+            matches = list(candidates.select_for_update(of=('self',)).select_related('restaurant').order_by('pk')[:2])
+        except (ValueError, TypeError, OverflowError):
+            matches = []
+        if len(matches) != 1:
+            return Response({'error': 'Invalid table link.'}, status=status.HTTP_404_NOT_FOUND)
+        device = matches[0]
+        if device.restaurant.ordering_mode == Restaurant.OrderingMode.STAFF:
+            return Response({'error': 'Please ask your server to place your order.', 'code': 'staff_ordering'}, status=status.HTTP_403_FORBIDDEN)
 
-            # 1) Primary lookup by device/table id.
-            if device_id:
-                try:
-                    device = Device.objects.get(id=int(device_id))
-                except (ValueError, TypeError, Device.DoesNotExist):
-                    # If a UUID-like value is passed in id/table_id, try uuid lookup too.
-                    try:
-                        device = Device.objects.get(uuid=device_id)
-                    except Device.DoesNotExist:
-                        device = None
+        expire_inactive_guest_sessions(device=device)
 
-            # 2) Token-based lookup (supports /t/:restaurantId/:tableToken style)
-            if not device and restaurant_id and table_token:
-                try:
-                    device = Device.objects.get(restaurant_id=restaurant_id, table_token=table_token)
-                except Device.DoesNotExist:
-                    device = None
-
-            # 3) Human-readable fallback (self-healing links)
-            if not device and restaurant_id:
-                if table_name:
-                    device = Device.objects.filter(
-                        restaurant_id=restaurant_id,
-                        table_name__iexact=table_name
-                    ).first()
-                if not device and table_number:
-                    device = Device.objects.filter(
-                        restaurant_id=restaurant_id,
-                        table_number__iexact=table_number
-                    ).first()
-
-            if not device:
-                raise Device.DoesNotExist
-
-            # Serialize scans for the same table so a completed session cannot
-            # be resumed while another request is creating its replacement.
-            device = Device.objects.select_for_update().get(pk=device.pk)
-            restaurant_id = device.restaurant.id
-        except Device.DoesNotExist:
-            # Construct debug info
-            debug_info = (
-                f"ID: {device_id}, RID: {restaurant_id}, "
-                f"Table: {table_name}, TableNo: {table_number}, Token: {table_token}"
-            )
-            return Response({'error': f'Invalid table link. (Debug: {debug_info})'}, status=status.HTTP_404_NOT_FOUND)
-
-        
         # Check for existing ACTIVE session
-        existing_session = (
-            GuestSession.objects
-            .select_for_update()
-            .filter(device=device, is_active=True)
-            .order_by('-created_at')
-            .first()
-        )
-        
-        if existing_session:
-            # AUTO-EXPIRE check: If session is active but has NO unpaid/active orders, 
-            # it implies the previous customers left without the session being closed.
-            # We should close it and start a fresh one for the new customer.
-            from order.models import Order
-            has_pending_orders = Order.objects.filter(
-                guest_session=existing_session,
-                status__in=['pending', 'preparing', 'served', 'delivered'],
-            ).exclude(payment_status__in=['paid', 'completed']).exists()
+        active_sessions = GuestSession.objects.select_for_update().filter(device=device, is_active=True)
+        previous_token = request.headers.get('X-Guest-Session-Token')
+        existing_session = active_sessions.filter(session_token=previous_token).first() if previous_token else None
+        if not existing_session:
+            # Everyone at a table shares one session, so they share its orders and bill.
+            existing_session = active_sessions.order_by('-created_at').first()
 
-            if not has_pending_orders:
-                # Session is stale/finished. Close it.
+        if existing_session:
+            from order.models import Order
+
+            has_any_orders = Order.objects.filter(guest_session=existing_session).exists()
+            if has_any_orders and not session_has_active_order(existing_session.id):
                 existing_session.is_active = False
                 existing_session.save(update_fields=['is_active', 'last_seen_at'])
-                existing_session = None # Proceed to create NEW session
-            else:
-                # Session is genuinely active with orders. Resume it.
-                existing_session.save() # Update last_seen
-                region_defaults = resolve_region_defaults(
-                    region=device.restaurant.region,
-                    country=device.restaurant.country,
-                    currency=device.restaurant.currency,
-                )
-                
-                return Response({
-                    'guest_session_id': existing_session.id,
-                    'session_token': existing_session.session_token,
-                    'table_id': device.id,
-                    'table_name': device.table_name,
-                    'restaurant_id': device.restaurant.id,
-                    'restaurant_name': device.restaurant.resturent_name,
-                    'restaurant_region': device.restaurant.region or region_defaults['region'],
-                    'restaurant_currency': device.restaurant.currency or region_defaults['currency'],
-                    'restaurant_timezone': device.restaurant.timezone or region_defaults['timezone'],
-                    'restaurant_country_code': device.restaurant.country_code or region_defaults['country_code'],
-                    'default_payment_provider': device.restaurant.default_payment_provider or region_defaults['default_payment_provider'],
-                    'expires_at': existing_session.expires_at.isoformat() if existing_session.expires_at else None,
-                    'is_resumed': True
-                })
+                existing_session = None
+
+        if existing_session:
+            existing_session.expires_at = now() + GUEST_SESSION_LIFETIME
+            existing_session.save(update_fields=['expires_at', 'last_seen_at'])
+            region_defaults = resolve_region_defaults(
+                region=device.restaurant.region,
+                country=device.restaurant.country,
+                currency=device.restaurant.currency,
+            )
+
+            return Response({
+                'guest_session_id': existing_session.id,
+                'session_token': existing_session.session_token,
+                'table_id': device.id,
+                'table_name': device.table_name,
+                'table_number': device.table_number,
+                'restaurant_id': device.restaurant.id,
+                'restaurant_name': device.restaurant.resturent_name,
+                'ordering_mode': device.restaurant.ordering_mode,
+                'restaurant_region': device.restaurant.region or region_defaults['region'],
+                'restaurant_currency': device.restaurant.currency or region_defaults['currency'],
+                'restaurant_timezone': device.restaurant.timezone or region_defaults['timezone'],
+                'restaurant_country_code': device.restaurant.country_code or region_defaults['country_code'],
+                'default_payment_provider': device.restaurant.default_payment_provider or region_defaults['default_payment_provider'],
+                'expires_at': existing_session.expires_at.isoformat(),
+                'is_resumed': True
+            })
 
         # Create new guest session
         session_token = str(uuid.uuid4())
-        expires_at = now() + timedelta(hours=24) # 24 hour session
+        expires_at = now() + GUEST_SESSION_LIFETIME
         session = GuestSession.objects.create(
             device=device,
             session_token=session_token,
-            expires_at=expires_at
+            expires_at=expires_at,
+            is_private=self.private_guest,
         )
         region_defaults = resolve_region_defaults(
             region=device.restaurant.region,
@@ -266,8 +256,10 @@ class ResolveTableView(APIView):
             'session_token': session_token,
             'table_id': device.id,
             'table_name': device.table_name,
+            'table_number': device.table_number,
             'restaurant_id': device.restaurant.id,
             'restaurant_name': device.restaurant.resturent_name,
+            'ordering_mode': device.restaurant.ordering_mode,
             'restaurant_region': device.restaurant.region or region_defaults['region'],
             'restaurant_currency': device.restaurant.currency or region_defaults['currency'],
             'restaurant_timezone': device.restaurant.timezone or region_defaults['timezone'],
@@ -287,6 +279,7 @@ class GuestSessionHeartbeatView(APIView):
     def post(self, request):
         session_token = (
             request.headers.get('X-Guest-Session-Token')
+            or request.data.get('session_token')
             or request.data.get('guest_session_token')
         )
         if not session_token:
@@ -296,18 +289,19 @@ class GuestSessionHeartbeatView(APIView):
             )
 
         current = now()
-        updated = (
-            GuestSession.objects
-            .filter(session_token=session_token, is_active=True)
-            .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=current))
-            .update(last_seen_at=current)
-        )
-        if not updated:
+        session = GuestSession.objects.filter(session_token=session_token, is_active=True).first()
+        expired = session is None or (session.expires_at and session.expires_at <= current)
+        if expired and (session is None or not session_has_active_order(session.pk)):
+            if session is not None:
+                GuestSession.objects.filter(pk=session.pk).update(is_active=False)
             return Response(
                 {'error': 'Invalid or expired session.', 'active': False},
                 status=status.HTTP_410_GONE,
             )
 
+        GuestSession.objects.filter(pk=session.pk).update(
+            last_seen_at=current, expires_at=current + GUEST_SESSION_LIFETIME,
+        )
         return Response({'active': True})
 
 
@@ -499,6 +493,7 @@ class DeviceViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
+        restaurant_ids = _resolve_user_restaurant_ids(user)
         
         try:
             # Optimized: Use select_related and prefetch_related to avoid N+1 queries
@@ -537,7 +532,6 @@ class DeviceViewSet(viewsets.ModelViewSet):
 
         
         try:
-            restaurant_ids = _resolve_user_restaurant_ids(user)
             if restaurant_ids:
                 expire_inactive_guest_sessions(restaurant_ids)
                 return base_qs.filter(restaurant_id__in=restaurant_ids).order_by('-id')
@@ -711,38 +705,60 @@ class CreateReservationAPIView(APIView):
 
     def post(self, request):
         data = request.data.copy()
+        aliases = {
+            'customerName': 'customer_name',
+            'guestCount': 'guest_no',
+            'phone': 'cell_number',
+            'reservationTime': 'reservation_time',
+            'endTime': 'end_time',
+            'durationMinutes': 'duration_minutes',
+            'bufferMinutes': 'buffer_minutes',
+            'customRequest': 'custom_request',
+        }
+        for source_key, target_key in aliases.items():
+            if data.get(source_key) not in [None, ''] and data.get(target_key) in [None, '']:
+                data[target_key] = data.get(source_key)
 
-        # Get device ID from the request
-        device_id = data.get("device")
+        device_id = data.get('device') or data.get('tableId') or data.get('table_id')
 
         try:
-            device = Device.objects.get(id=device_id)
-        except Device.DoesNotExist:
-            return Response({"error": "Invalid device ID"}, status=status.HTTP_400_BAD_REQUEST)
+            device = Device.objects.select_related('restaurant').get(id=device_id)
+        except (Device.DoesNotExist, TypeError, ValueError):
+            return Response({'device': ['Invalid table.']}, status=status.HTTP_400_BAD_REQUEST)
 
-        data["restaurant"] = device.restaurant.id
+        data['device'] = device.id
+        data['restaurant'] = device.restaurant.id
+        data.setdefault('source', 'web')
+        data.setdefault('status', 'confirmed')
+        data.setdefault('duration_minutes', default_duration(device.restaurant))
+        data.setdefault('buffer_minutes', 0)
+
         serializer = ReservationSerializer(data=data)
-        if serializer.is_valid():
-            values = dict(serializer.validated_data)
-            values.pop('device', None)
-            values.pop('restaurant', None)
-            values.pop('table_name', None)
-            values.pop('table_capacity', None)
-            values.pop('end_time', None)
+        serializer.is_valid(raise_exception=True)
+        supplied_key = request.headers.get('Idempotency-Key') or data.get('idempotencyKey')
+        idempotency_key = f'public:{device.id}:{supplied_key}'[:128] if supplied_key else None
+        try:
+            reservation, created = create_reservation_for_device(
+                device.id,
+                serializer.validated_data,
+                idempotency_key=idempotency_key,
+            )
+        except ReservationRuleError as exc:
+            return _reservation_error(exc)
+
+        rdata = ReservationSerializer(reservation, context={'request': request}).data
+        if created:
             try:
-                reservation = create_for_device(device=device, **values)
-            except ReservationConflictError as exc:
-                return Response({"error": str(exc), "conflict": True}, status=status.HTTP_409_CONFLICT)
-            try:
-                rdata = ReservationSerializer(reservation).data
                 async_to_sync(channel_layer.group_send)(
-                    f"restaurant_{device.restaurant.id}",
-                    {"type": "reservation_created", "reservation": rdata}
+                    f'restaurant_{device.restaurant.id}',
+                    {'type': 'reservation_created', 'reservation': rdata},
                 )
-            except Exception as e:
-                print(f"CreateReservationAPIView WS error (non-fatal): {e}")
-            return Response({"message": "Reservation created successfully"}, status=status.HTTP_201_CREATED)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+            except Exception as exc:
+                logger.warning('Public reservation broadcast failed: %s', exc)
+        return Response(
+            {'message': 'Reservation created successfully', 'reservation': rdata, 'created': created},
+            status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
+        )
 
 
 
@@ -754,6 +770,32 @@ class ReservationViewSet(viewsets.ModelViewSet):
     filter_backends = [DjangoFilterBackend, filters.SearchFilter]
     search_fields = ['id', 'customer_name', 'cell_number', 'email', 'device__table_name']
     terminal_statuses = ['cancel', 'cancelled', 'no_show', 'finished']
+
+    @staticmethod
+    def _restaurant_timezone(restaurant):
+        try:
+            return ZoneInfo(restaurant.timezone or 'Asia/Dubai')
+        except Exception:
+            return ZoneInfo('Asia/Dubai')
+
+    def _filter_local_dates(self, queryset, start_date=None, end_date=None):
+        """Keep reservations whose start falls on these dates in the restaurant's own timezone."""
+        date_query = Q()
+        for restaurant in self._user_restaurants():
+            restaurant_tz = self._restaurant_timezone(restaurant)
+            restaurant_query = Q(restaurant=restaurant)
+            if start_date:
+                restaurant_query &= Q(
+                    reservation_time__gte=datetime.combine(start_date, time.min, tzinfo=restaurant_tz),
+                )
+            if end_date:
+                restaurant_query &= Q(
+                    reservation_time__lt=datetime.combine(
+                        end_date + timedelta(days=1), time.min, tzinfo=restaurant_tz,
+                    ),
+                )
+            date_query |= restaurant_query
+        return queryset.filter(date_query) if date_query else queryset.none()
 
     def _user_restaurants(self):
         user = self.request.user
@@ -840,23 +882,35 @@ class ReservationViewSet(viewsets.ModelViewSet):
                      queryset = Reservation.objects.select_related('device', 'restaurant').filter(restaurant=legacy_staff.restaurant)
 
         date_str = self.request.query_params.get('date')
-        if date_str:
-            parsed_date = parse_date(date_str)
-            if parsed_date:
-                date_query = Q()
-                for restaurant in self._user_restaurants():
-                    try:
-                        restaurant_tz = ZoneInfo(restaurant.timezone or 'Asia/Dubai')
-                    except Exception:
-                        restaurant_tz = ZoneInfo('Asia/Dubai')
-                    local_start = datetime.combine(parsed_date, time.min, tzinfo=restaurant_tz)
-                    local_end = local_start + timedelta(days=1)
-                    date_query |= Q(
-                        restaurant=restaurant,
-                        reservation_time__gte=local_start.astimezone(ZoneInfo('UTC')),
-                        reservation_time__lt=local_end.astimezone(ZoneInfo('UTC')),
-                    )
-                queryset = queryset.filter(date_query) if date_query else queryset.none()
+        parsed_date = parse_date(date_str) if date_str else None
+        if parsed_date:
+            queryset = self._filter_local_dates(queryset, parsed_date, parsed_date)
+
+        start_date = parse_date(self.request.query_params.get('start_date', ''))
+        end_date = parse_date(self.request.query_params.get('end_date', ''))
+        if start_date or end_date:
+            queryset = self._filter_local_dates(queryset, start_date, end_date)
+
+        statuses = [value.strip().lower() for value in self.request.query_params.get('status', '').split(',') if value.strip()]
+        if statuses:
+            status_aliases = {
+                'pending': {'pending', 'hold', 'draft', 'overdue'},
+                'confirmed': {'confirmed', 'accept', 'accepted'},
+                'seated': {'seated', 'extended'},
+                'finished': {'finished', 'completed', 'complete'},
+                'completed': {'finished', 'completed', 'complete'},
+                'cancelled': {'cancelled', 'cancel', 'canceled'},
+                'canceled': {'cancelled', 'cancel', 'canceled'},
+                'no_show': {'no_show', 'no-show', 'noshow'},
+            }
+            expanded_statuses = set()
+            for requested_status in statuses:
+                expanded_statuses.update(status_aliases.get(requested_status, {requested_status}))
+            queryset = queryset.filter(status__in=expanded_statuses)
+
+        sources = [value.strip() for value in self.request.query_params.get('source', '').split(',') if value.strip()]
+        if sources:
+            queryset = queryset.filter(source__in=sources)
 
         return queryset.order_by('-reservation_time')
 
@@ -927,20 +981,6 @@ class ReservationViewSet(viewsets.ModelViewSet):
             ],
         })
 
-    def perform_destroy(self, instance):
-        self._assert_reservation_access(instance)
-        restaurant_id = instance.restaurant_id
-        reservation_id = instance.id
-        instance.delete()
-        if restaurant_id:
-            try:
-                async_to_sync(channel_layer.group_send)(
-                    f"restaurant_{restaurant_id}",
-                    {"type": "reservation_deleted", "reservation_id": reservation_id},
-                )
-            except Exception as exc:
-                print(f"Reservation delete WS error (non-fatal): {exc}")
-
     def create(self, request, *args, **kwargs):
         data = request.data.copy()
         field_aliases = {
@@ -989,11 +1029,11 @@ class ReservationViewSet(viewsets.ModelViewSet):
         start_time = self._parse_slot_datetime(data.get('reservation_time') or data.get('reservationTime'))
         if not start_time:
             return Response({"reservation_time": ["A valid reservation time is required."]}, status=status.HTTP_400_BAD_REQUEST)
-        duration = int(data.get('duration_minutes') or data.get('durationMinutes') or 90)
-        buffer_value = data.get('buffer_minutes')
-        if buffer_value in [None, '']:
-            buffer_value = data.get('bufferMinutes')
-        buffer = int(0 if buffer_value in [None, ''] else buffer_value)
+        try:
+            duration = int(data.get('duration_minutes') or data.get('durationMinutes') or 90)
+            buffer = int(data.get('buffer_minutes') or data.get('bufferMinutes') or 0)
+        except (TypeError, ValueError):
+            return Response({"duration_minutes": ["Duration and buffer must be whole minutes."]}, status=status.HTTP_400_BAD_REQUEST)
         end_time = self._parse_slot_datetime(data.get('end_time') or data.get('endTime')) or start_time + timedelta(minutes=duration + buffer)
         data['reservation_time'] = start_time
         data['end_time'] = end_time
@@ -1002,71 +1042,117 @@ class ReservationViewSet(viewsets.ModelViewSet):
 
         serializer = ReservationSerializer(data=data)
         serializer.is_valid(raise_exception=True)
-        values = dict(serializer.validated_data)
-        values.pop('device', None)
-        values.pop('restaurant', None)
-        values.pop('table_name', None)
-        values.pop('table_capacity', None)
-        values.pop('end_time', None)
         try:
-            reservation = create_for_device(device=device, **values)
-        except ReservationConflictError as exc:
-            return Response({
-                "error": str(exc),
-                "conflict": True,
-                "reservationId": exc.reservation.id if exc.reservation else None,
-            }, status=status.HTTP_409_CONFLICT)
+            reservation, _ = create_reservation_for_device(
+                device.id,
+                serializer.validated_data,
+                force=parse_bool(request.query_params.get('force')),
+            )
+        except ReservationRuleError as exc:
+            return _reservation_error(exc)
+
         self._broadcast_reservation(reservation, event_type="reservation_created")
         payload = ReservationSerializer(reservation).data
         return Response(payload, status=status.HTTP_201_CREATED)
 
-    def partial_update(self, request, *args, **kwargs):
-        reservation = self.get_object()
-        self._assert_reservation_access(reservation)
-
+    def _update(self, request, *, partial):
+        current = self.get_object()
+        self._assert_reservation_access(current)
         data = request.data.copy()
         aliases = {
-            'reservationTime': 'reservation_time', 'durationMinutes': 'duration_minutes',
-            'bufferMinutes': 'buffer_minutes', 'guestCount': 'guest_no', 'tableId': 'device',
+            'customerName': 'customer_name',
+            'guestCount': 'guest_no',
+            'phone': 'cell_number',
+            'reservationTime': 'reservation_time',
+            'endTime': 'end_time',
+            'durationMinutes': 'duration_minutes',
+            'bufferMinutes': 'buffer_minutes',
             'customRequest': 'custom_request',
+            'tableId': 'device',
         }
         for source_key, target_key in aliases.items():
             if data.get(source_key) not in [None, ''] and data.get(target_key) in [None, '']:
-                data[target_key] = data[source_key]
-        serializer = self.get_serializer(reservation, data=data, partial=True)
-        serializer.is_valid(raise_exception=True)
-        values = dict(serializer.validated_data)
-        schedule_fields = {'reservation_time', 'duration_minutes', 'buffer_minutes', 'guest_no', 'device'}
-        if schedule_fields.intersection(values):
-            target_device = values.get('device') or reservation.device
-            if target_device and target_device.restaurant_id != reservation.restaurant_id:
-                return Response({'device': ['Table does not belong to this restaurant.']}, status=status.HTTP_400_BAD_REQUEST)
+                data[target_key] = data.get(source_key)
+
+        with transaction.atomic():
+            reservation = Reservation.objects.select_for_update().get(pk=current.pk)
+            serializer = ReservationUpdateSerializer(reservation, data=data, partial=partial)
+            serializer.is_valid(raise_exception=True)
+            values = serializer.validated_data
+            table = values.get('device', reservation.device)
+            if not table:
+                return Response({'device': ['A table is required.']}, status=status.HTTP_400_BAD_REQUEST)
             try:
-                reservation = reschedule(
-                    reservation,
-                    reservation_time=values.get('reservation_time', reservation.reservation_time),
-                    guest_no=values.get('guest_no', reservation.guest_no),
-                    duration_minutes=values.get('duration_minutes', reservation.duration_minutes),
-                    buffer_minutes=values.get('buffer_minutes', reservation.buffer_minutes),
-                    device=target_device,
+                table = Device.objects.select_for_update().get(pk=table.pk, restaurant_id=reservation.restaurant_id)
+            except Device.DoesNotExist:
+                return Response({'device': ['Table not found for this restaurant.']}, status=status.HTTP_400_BAD_REQUEST)
+            if table.action != 'active':
+                return Response({'device': ['This table is not active.']}, status=status.HTTP_400_BAD_REQUEST)
+
+            guests = int(values.get('guest_no', reservation.guest_no) or 0)
+            if guests > int(table.capacity or 0):
+                return Response(
+                    {'guest_no': [f'This table seats up to {table.capacity} guests.']},
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
-            except ReservationConflictError as exc:
-                return Response({'error': str(exc), 'conflict': True}, status=status.HTTP_409_CONFLICT)
-        for field in ('custom_request', 'status', 'status_reason'):
-            if field in values:
-                setattr(reservation, field, values[field])
-        if values.get('status') in {'confirmed', 'accept', 'overdue', 'seated', 'extended'}:
-            conflict = self._conflicting_reservation(
-                reservation.device_id,
-                reservation.reservation_time,
-                self._reservation_end(reservation),
-                exclude_id=reservation.id,
+
+            previous_start = reservation.reservation_time
+            start_time = values.get('reservation_time', previous_start)
+            duration = int(values.get('duration_minutes', reservation.duration_minutes) or 90)
+            buffer_minutes = int(values.get('buffer_minutes', reservation.buffer_minutes) or 0)
+            timing_changed = any(key in values for key in ('reservation_time', 'duration_minutes', 'buffer_minutes'))
+            end_time = values.get('end_time')
+            if end_time is None:
+                end_time = start_time + timedelta(minutes=duration + buffer_minutes) if timing_changed else self._reservation_end(reservation)
+
+            next_status = values.get('status', reservation.status)
+            slot_changed = timing_changed or 'end_time' in values or table.pk != reservation.device_id
+            conflict = None
+            if next_status in OCCUPYING_STATUSES or (slot_changed and next_status not in self.terminal_statuses):
+                conflict = self._conflicting_reservation(table.id, start_time, end_time, exclude_id=reservation.id)
+            force = parse_bool(request.query_params.get('force') or request.data.get('force'))
+            if conflict and not force:
+                return Response({
+                    'error': 'Reservation conflicts with an existing booking.',
+                    'code': ReservationConflictError.code,
+                    'conflict': True,
+                    'reservationId': conflict.id,
+                }, status=status.HTTP_409_CONFLICT)
+
+            reservation = serializer.save(
+                device=table,
+                table_name=table.table_name,
+                table_capacity=table.capacity,
+                end_time=end_time,
+                **({'reminder_24h_sent_at': None, 'reminder_2h_sent_at': None}
+                   if start_time != previous_start else {}),
             )
-            if conflict:
-                return Response({'error': 'Reservation conflicts with an existing booking.', 'conflict': True}, status=status.HTTP_409_CONFLICT)
-        reservation.save()
+
         self._broadcast_reservation(reservation)
-        return Response(ReservationSerializer(reservation).data)
+        return Response(ReservationSerializer(reservation, context={'request': request}).data)
+
+    def partial_update(self, request, *args, **kwargs):
+        return self._update(request, partial=True)
+
+    def update(self, request, *args, **kwargs):
+        return self._update(request, partial=False)
+
+    def destroy(self, request, *args, **kwargs):
+        if getattr(request.user, 'role', None) not in {'owner', 'manager'}:
+            raise PermissionDenied("Only restaurant managers can delete reservations.")
+        reservation = self.get_object()
+        self._assert_reservation_access(reservation)
+        reservation_id = reservation.id
+        restaurant_id = reservation.restaurant_id
+        reservation.delete()
+        try:
+            async_to_sync(channel_layer.group_send)(
+                f"restaurant_{restaurant_id}",
+                {"type": "reservation_deleted", "reservation_id": reservation_id},
+            )
+        except Exception as exc:
+            logger.warning("Reservation deletion broadcast failed: %s", exc)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     @action(detail=False, methods=['get'], url_path='check-conflict')
     def check_conflict(self, request):
@@ -1076,6 +1162,8 @@ class ReservationViewSet(viewsets.ModelViewSet):
         exclude_id = request.query_params.get('excludeId') or request.query_params.get('exclude_id')
         if not device_id or not start_time or not end_time:
             return Response({"error": "tableId, startTime, and endTime are required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not Device.objects.filter(id=device_id, restaurant_id__in=_resolve_user_restaurant_ids(request.user)).exists():
+            raise PermissionDenied('You are not authorized to inspect this table.')
         conflict = self._conflicting_reservation(device_id, start_time, end_time, exclude_id=exclude_id)
         return Response({"conflict": bool(conflict), "reservationId": conflict.id if conflict else None})
 
@@ -1083,8 +1171,13 @@ class ReservationViewSet(viewsets.ModelViewSet):
     def availability(self, request):
         date_value = request.query_params.get('date')
         time_value = request.query_params.get('time')
-        duration = int(request.query_params.get('duration') or request.query_params.get('durationMinutes') or 90)
-        party_size = int(request.query_params.get('partySize') or request.query_params.get('party_size') or 1)
+        try:
+            duration = int(request.query_params.get('duration') or request.query_params.get('durationMinutes') or 90)
+            party_size = int(request.query_params.get('partySize') or request.query_params.get('party_size') or 1)
+        except (TypeError, ValueError):
+            return Response({'error': 'duration and partySize must be whole numbers.'}, status=status.HTTP_400_BAD_REQUEST)
+        if duration < 1 or party_size < 1:
+            return Response({'error': 'duration and partySize must be positive.'}, status=status.HTTP_400_BAD_REQUEST)
         start_time = self._parse_slot_datetime(date_value=date_value, time_value=time_value)
         if not start_time:
             return Response({"error": "date and time are required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -1145,14 +1238,24 @@ class ReservationViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=['post'], url_path='extend')
     def extend(self, request, pk=None):
         reservation = self.get_object()
-        minutes = int(request.data.get('minutes') or request.data.get('extensionMinutes') or 30)
+        try:
+            minutes = int(request.data.get('minutes') or request.data.get('extensionMinutes') or 30)
+        except (TypeError, ValueError):
+            return Response({'minutes': ['Extension must be a whole number.']}, status=status.HTTP_400_BAD_REQUEST)
+        if minutes < 1:
+            return Response({'minutes': ['Extension must be positive.']}, status=status.HTTP_400_BAD_REQUEST)
         base_end = self._reservation_end(reservation)
         new_end = base_end + timedelta(minutes=minutes)
         conflict = self._conflicting_reservation(
             reservation.device_id, base_end, new_end, exclude_id=reservation.id
-        )
-        if conflict:
-            return Response({'error': 'The table is reserved during that extension.', 'conflict': True}, status=status.HTTP_409_CONFLICT)
+        ) if reservation.device_id else None
+        if conflict and not parse_bool(request.data.get('force')):
+            return Response({
+                'error': 'The table is reserved during that extension.',
+                'code': ReservationConflictError.code,
+                'conflict': True,
+                'reservationId': conflict.id,
+            }, status=status.HTTP_409_CONFLICT)
         return self._update_reservation_action(reservation, {
             "status": "extended",
             "end_time": new_end,
@@ -1180,16 +1283,67 @@ class ReservationViewSet(viewsets.ModelViewSet):
             table = Device.objects.get(id=table_id, restaurant=reservation.restaurant)
         except (TypeError, ValueError, Device.DoesNotExist):
             return Response({"tableId": ["Target table not found."]}, status=status.HTTP_400_BAD_REQUEST)
-        if table.action != 'active' or table.capacity < reservation.guest_no:
-            return Response({"tableId": ["Target table cannot seat this party."]}, status=status.HTTP_400_BAD_REQUEST)
+        if table.action != 'active':
+            return Response({'tableId': ['Target table is not active.']}, status=status.HTTP_400_BAD_REQUEST)
+        if int(reservation.guest_no or 0) > int(table.capacity or 0):
+            return Response({'tableId': [f'Target table seats up to {table.capacity} guests.']}, status=status.HTTP_400_BAD_REQUEST)
         conflict = self._conflicting_reservation(table.id, reservation.reservation_time, self._reservation_end(reservation), exclude_id=reservation.id)
-        if conflict:
+        force = parse_bool(request.data.get('force'))
+        if conflict and not force:
             return Response({"conflict": True, "reservationId": conflict.id}, status=status.HTTP_409_CONFLICT)
         return self._update_reservation_action(reservation, {
             "device": table,
             "table_name": table.table_name,
+            "table_capacity": table.capacity,
             "status_reason": request.data.get('notes') or request.data.get('reason') or f"Moved to {table.table_name}",
             "updated_by_staff_id": str(request.data.get('staffId') or request.user.id),
+        })
+
+    @action(detail=False, methods=['get'], url_path='summary')
+    def summary(self, request):
+        queryset = self.filter_queryset(self.get_queryset())
+        restaurants = self._user_restaurants()
+        local_tz = self._restaurant_timezone(restaurants[0]) if restaurants else ZoneInfo('Asia/Dubai')
+        raw_status_counts = {
+            row['status']: row['count']
+            for row in queryset.values('status').annotate(count=Count('id'))
+        }
+        status_groups = {
+            'pending': ('pending', 'hold', 'draft', 'overdue'),
+            'confirmed': ('confirmed', 'accept', 'accepted'),
+            'seated': ('seated', 'extended'),
+            'finished': ('finished', 'completed', 'complete'),
+            'cancelled': ('cancelled', 'cancel', 'canceled'),
+            'no_show': ('no_show', 'no-show', 'noshow'),
+        }
+        status_counts = {
+            normalized: sum(int(raw_status_counts.get(alias, 0) or 0) for alias in aliases)
+            for normalized, aliases in status_groups.items()
+        }
+        source_counts = {
+            row['source']: row['count']
+            for row in queryset.values('source').annotate(count=Count('id'))
+        }
+        busiest_hours = [
+            {'hour': row['hour'], 'count': row['count']}
+            for row in queryset.annotate(hour=ExtractHour('reservation_time', tzinfo=local_tz))
+            .values('hour')
+            .annotate(count=Count('id'))
+            .order_by('hour')
+        ]
+        aggregates = queryset.aggregate(
+            total=Count('id'),
+            average_party_size=Avg('guest_no'),
+        )
+        return Response({
+            'total': aggregates['total'] or 0,
+            'statusCounts': status_counts,
+            'rawStatusCounts': raw_status_counts,
+            'sourceCounts': source_counts,
+            'averagePartySize': round(float(aggregates['average_party_size'] or 0), 2),
+            'busiestHours': busiest_hours,
+            'completed': status_counts.get('finished', 0),
+            'noShows': status_counts.get('no_show', 0),
         })
 
     @action(detail=True, methods=['post'], url_path='cancel')
@@ -1290,6 +1444,7 @@ class DeviceViewSetall(viewsets.ReadOnlyModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
+        restaurant_ids = _resolve_user_restaurant_ids(user)
         try:
             from django.db.models import Count, Q, Prefetch, Max
             from .models import GuestSession
@@ -1329,8 +1484,6 @@ class DeviceViewSetall(viewsets.ReadOnlyModelViewSet):
             return base_qs.filter(restaurant__owner=user)
         elif getattr(user, 'role', None) in ['staff', 'chef', 'manager']:
             # Relaxed check
-            restaurant_ids = list(ChefStaff.objects.filter(user=user).values_list('restaurant_id', flat=True))
-            
             if not restaurant_ids:
                 # Legacy Staff Fallback
                 from staff.models import Staff
@@ -1525,14 +1678,14 @@ class SimpleDeviceListView(APIView):
             table_number = _normalize_table_value(request.data.get('table_number')) or _derive_table_number(table_name)
             region = _normalize_table_value(request.data.get('region'))
             try:
-                capacity = int(request.data.get('capacity') or 4)
+                capacity = int(request.data.get('capacity', 4))
             except (TypeError, ValueError):
-                return Response({"capacity": ["Enter a whole number."]}, status=400)
-            if not 1 <= capacity <= 100:
-                return Response({"capacity": ["Capacity must be between 1 and 100."]}, status=400)
+                return Response({"capacity": ["Capacity must be a whole number."]}, status=400)
 
             if not table_name:
                 return Response({"table_name": ["Table name is required."]}, status=400)
+            if capacity < 1 or capacity > 100:
+                return Response({"capacity": ["Capacity must be between 1 and 100."]}, status=400)
 
             with transaction.atomic():
                 # Lock restaurant row to avoid race conditions across concurrent creates.
@@ -1638,7 +1791,6 @@ class SimpleDeviceListAllView(APIView):
         try:
             user = request.user
             restaurant_ids = _resolve_user_restaurant_ids(user)
-            
             if not restaurant_ids:
                 return _no_restaurant_response()
 
@@ -1747,6 +1899,7 @@ class SimpleDeviceStatsView(APIView):
             restaurant = _resolve_primary_restaurant(request.user)
             if not restaurant:
                 return _no_restaurant_response()
+
 
             from django.db.models import Count, Q
 

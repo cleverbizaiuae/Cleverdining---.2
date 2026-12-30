@@ -1,4 +1,5 @@
 from rest_framework import serializers
+from restaurant.models import Restaurant
 from .models import Device, Reservation
 
 
@@ -37,16 +38,9 @@ class DeviceSerializer(serializers.ModelSerializer):
         return value
 
     def get_table_url(self, obj):
-        try:
-            if not getattr(obj, 'restaurant_id', None):
-                return None
-            base_url = "https://officialcleverdiningcustomer.netlify.app"
-            token = getattr(obj, 'table_token', None)
-            if token:
-                return f"{base_url}/t/{obj.restaurant_id}/{token}?id={obj.id}&table={obj.table_name}&restaurant_id={obj.restaurant_id}"
-        except Exception:
-            pass
-        return None
+        if obj.restaurant.status != 'active' or obj.restaurant.ordering_mode == Restaurant.OrderingMode.STAFF or obj.action != 'active':
+            return None
+        return obj.table_url
 
     def get_qr_code_image(self, obj):
         try:
@@ -122,9 +116,9 @@ class ReservationSerializer(serializers.ModelSerializer):
             'status_reason','whatsapp_phone_number_id','whatsapp_chat_id','whatsapp_message_id',
             'raw_customer_text','ai_confidence','missing_fields','created_at','updated_at','device',
             'device_name','tableId','restaurant','reminder_24h_sent_at','reminder_2h_sent_at',
-            'follow_up_sent_at',
+            'follow_up_sent_at','idempotency_key',
         ]
-        read_only_fields = ['reminder_24h_sent_at', 'reminder_2h_sent_at', 'follow_up_sent_at']
+        read_only_fields = ['reminder_24h_sent_at', 'reminder_2h_sent_at', 'follow_up_sent_at', 'idempotency_key']
 
 
 
@@ -139,6 +133,8 @@ class ReservationUpdateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Reservation
         fields = [
-            'reservation_time', 'duration_minutes', 'buffer_minutes', 'guest_no',
-            'device', 'custom_request', 'status', 'status_reason',
+            'customer_name', 'guest_no', 'cell_number', 'email', 'reservation_time',
+            'end_time', 'duration_minutes', 'buffer_minutes', 'status', 'source',
+            'custom_request', 'device', 'status_reason', 'actual_seated_time',
+            'actual_end_time', 'extension_minutes',
         ]

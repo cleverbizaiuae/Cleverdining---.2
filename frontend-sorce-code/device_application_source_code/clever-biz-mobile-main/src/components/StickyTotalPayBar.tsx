@@ -96,7 +96,7 @@ export const StickyTotalPayBar: React.FC<StickyTotalPayBarProps> = ({ orders }) 
                     /* Cash already requested — show status instead of Pay button */
                     <div className="w-full bg-yellow-50 border border-yellow-200 text-yellow-800 font-bold py-3 px-6 rounded-xl flex items-center justify-center gap-2">
                         <span className="animate-pulse">💵</span>
-                        <span>Cash Requested — Staff Coming</span>
+                        <span>Cash Requested, Staff Coming</span>
                     </div>
                 ) : (
                     <button

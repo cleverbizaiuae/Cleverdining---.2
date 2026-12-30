@@ -7,6 +7,10 @@ from django.utils.text import slugify
 
 
 class Item(models.Model):
+    class Station(models.TextChoices):
+        KITCHEN = "kitchen", "Kitchen"
+        BAR = "bar", "Bar"
+
     item_name = models.CharField(max_length=255)
     price = models.DecimalField(max_digits=10, decimal_places=2)
     description = models.TextField()
@@ -21,6 +25,10 @@ class Item(models.Model):
     # Discount Feature
     discount_percentage = models.DecimalField(max_digits=5, decimal_places=2, default=0.00)
     tags = models.JSONField(default=list, blank=True)
+    station_id = models.CharField(max_length=7, choices=Station.choices, default=Station.KITCHEN)
+    is_alcoholic = models.BooleanField(default=False)
+    double_upgrade_price = models.DecimalField(max_digits=8, decimal_places=2, default=0)
+    sold_out_on = models.DateField(null=True, blank=True)
 
     availability = models.BooleanField(default=True)
     video = models.FileField(upload_to='media/item_videos/', null=True, blank=True)

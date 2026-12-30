@@ -12,10 +12,39 @@ from .models import Device, Reservation
 OCCUPYING_STATUSES = {'confirmed', 'accept', 'overdue', 'seated', 'extended'}
 
 
-class ReservationConflictError(ValueError):
-    def __init__(self, message='No table is available for that time.', reservation=None):
+class ReservationRuleError(ValueError):
+    """A booking that breaks one of the restaurant's reservation rules."""
+
+    code = 'reservation_rule_error'
+
+    def __init__(self, message, reservation=None):
         super().__init__(message)
         self.reservation = reservation
+
+    @property
+    def reservation_id(self):
+        return self.reservation.pk if self.reservation else None
+
+
+class ReservationConflictError(ReservationRuleError):
+    code = 'reservation_conflict'
+
+    def __init__(self, message='No table is available for that time.', reservation=None):
+        super().__init__(message, reservation)
+
+
+class ReservationCapacityError(ReservationConflictError):
+    code = 'table_capacity_exceeded'
+
+
+class ReservationTableUnavailableError(ReservationConflictError):
+    code = 'table_unavailable'
+
+
+def parse_bool(value):
+    if isinstance(value, bool):
+        return value
+    return str(value or '').strip().lower() in {'1', 'true', 'yes', 'on'}
 
 
 def default_duration(restaurant) -> int:
@@ -63,51 +92,81 @@ def available_tables(restaurant, start, guests, duration_minutes=None, buffer_mi
     ]
 
 
-@transaction.atomic
-def create_for_device(*, device, reservation_time, guest_no, duration_minutes=None, buffer_minutes=0, **values):
-    device = Device.objects.select_for_update().select_related('restaurant').get(pk=device.pk)
-    guests = max(1, int(guest_no))
-    if device.action != 'active' or device.capacity < guests:
-        raise ReservationConflictError('That table cannot seat this party.')
-    duration = int(duration_minutes or default_duration(device.restaurant))
-    end = reservation_time + timedelta(minutes=duration + int(buffer_minutes or 0))
-    conflict = conflicting_reservation(device.id, reservation_time, end)
-    if conflict:
-        raise ReservationConflictError('Reservation conflicts with an existing booking.', conflict)
+def _already_booked(idempotency_key):
+    if not idempotency_key:
+        return None
+    return Reservation.objects.select_related('device', 'restaurant').filter(idempotency_key=idempotency_key).first()
+
+
+def _booking_values(values, restaurant):
+    """Validate a booking and drop the fields that the chosen table decides."""
+    values = dict(values)
+    for field in ('device', 'restaurant', 'table_name', 'table_capacity', 'end_time'):
+        values.pop(field, None)
+    guests = int(values.get('guest_no') or 0)
+    if guests < 1:
+        raise ReservationRuleError('A reservation must include at least one guest.')
+    if not values.get('reservation_time'):
+        raise ReservationRuleError('A reservation needs a start time.')
+    values['guest_no'] = guests
+    values['duration_minutes'] = int(values.get('duration_minutes') or default_duration(restaurant))
+    values['buffer_minutes'] = int(values.get('buffer_minutes') or 0)
+    if values['duration_minutes'] < 1 or values['buffer_minutes'] < 0:
+        raise ReservationRuleError('Reservation end time must be after its start time.')
+    end = values['reservation_time'] + timedelta(minutes=values['duration_minutes'] + values['buffer_minutes'])
+    return values, end
+
+
+def _book(device, values, end, idempotency_key):
     return Reservation.objects.create(
+        **values,
         device=device,
         restaurant=device.restaurant,
-        table_name=device.table_name,
+        table_name=device.table_name or '',
         table_capacity=device.capacity,
-        reservation_time=reservation_time,
         end_time=end,
-        guest_no=guests,
-        duration_minutes=duration,
-        buffer_minutes=buffer_minutes,
-        **values,
+        idempotency_key=idempotency_key or None,
     )
 
 
 @transaction.atomic
-def create_for_available_table(*, restaurant, reservation_time, guest_no, duration_minutes=None, buffer_minutes=0, **values):
-    duration = int(duration_minutes or default_duration(restaurant))
-    end = reservation_time + timedelta(minutes=duration + int(buffer_minutes or 0))
-    for table in _eligible_tables(restaurant, guest_no, lock=True):
-        if conflicting_reservation(table.id, reservation_time, end):
-            continue
-        return Reservation.objects.create(
-            device=table,
-            restaurant=restaurant,
-            table_name=table.table_name,
-            table_capacity=table.capacity,
-            reservation_time=reservation_time,
-            end_time=end,
-            guest_no=guest_no,
-            duration_minutes=duration,
-            buffer_minutes=buffer_minutes,
-            **values,
-        )
-    raise ReservationConflictError()
+def create_reservation_for_device(device_id, values, *, force=False, idempotency_key=None):
+    """Book one table. Returns the reservation and whether it is new."""
+    device = Device.objects.select_for_update(of=('self',)).select_related('restaurant').get(pk=device_id)
+    existing = _already_booked(idempotency_key)
+    if existing:
+        return existing, False
+    values, end = _booking_values(values, device.restaurant)
+    if device.action != 'active':
+        raise ReservationTableUnavailableError('This table is not available for reservations.')
+    if values['guest_no'] > device.capacity:
+        raise ReservationCapacityError(f'This table seats up to {device.capacity} guests.')
+    conflict = conflicting_reservation(device.id, values['reservation_time'], end)
+    if conflict and not force:
+        raise ReservationConflictError('Reservation conflicts with an existing booking.', conflict)
+    return _book(device, values, end, idempotency_key), True
+
+
+@transaction.atomic
+def create_reservation_for_available_device(restaurant, values, *, idempotency_key=None):
+    """Book the smallest free table. Returns the reservation and whether it is new."""
+    values, end = _booking_values(values, restaurant)
+    tables = list(_eligible_tables(restaurant, values['guest_no'], lock=True))
+    existing = _already_booked(idempotency_key)
+    if existing:
+        return existing, False
+    for table in tables:
+        if not conflicting_reservation(table.id, values['reservation_time'], end):
+            return _book(table, values, end, idempotency_key), True
+    raise ReservationTableUnavailableError('No table is available for that time.')
+
+
+def create_for_device(*, device, **values):
+    return create_reservation_for_device(device.pk, values)[0]
+
+
+def create_for_available_table(*, restaurant, **values):
+    return create_reservation_for_available_device(restaurant, values)[0]
 
 
 @transaction.atomic

@@ -74,7 +74,7 @@ def get_restaurant_for_user(user, restaurant_id: Optional[int] = None) -> Option
             return restaurant
         return Restaurant.objects.filter(owner=user).first()
     if role in {"manager", "chef", "staff"}:
-        staff = ChefStaff.objects.filter(user=user, action="accepted").select_related("restaurant").first()
+        staff = ChefStaff.objects.filter(user=user).exclude(action="hold").select_related("restaurant").first()
         if staff:
             return staff.restaurant
     return None
@@ -172,7 +172,7 @@ def _upsell_analytics_summary(events, restaurant: Restaurant) -> dict:
         "total_accepted": total_accepted,
         "total_rejected": total_rejected,
         "acceptance_rate": round(acceptance_rate, 2),
-        "upsell_revenue": str(upsell_revenue),
+        "upsell_revenue": format(Decimal(str(upsell_revenue)).normalize(), "f"),
         "avg_upsell_value": str(avg_upsell_value),
         "last_event_at": (
             totals["last_event_at"].isoformat()
@@ -476,6 +476,10 @@ def _get_pairing_intelligence_rows(restaurant: Restaurant, min_frequency: int = 
 
 class UpsellSettingsAPIView(APIView):
     permission_classes = [AllowAny]
+
+    def get_permissions(self):
+        permission_classes = [AllowAny] if self.request.method == "GET" else [IsOwnerRole]
+        return [permission() for permission in permission_classes]
 
     @staticmethod
     def _response(setting: UpsellSetting) -> Response:

@@ -116,7 +116,7 @@ FOOD_PROFILE_KEYWORDS: Dict[str, Tuple[str, ...]] = {
     "salad_starter": ("salad", "caesar", "fattoush", "tabbouleh"),
     "starter": ("starter", "fries", "nachos", "wings", "mozzarella", "side", "appetizer"),
     "cola": ("cola", "coca", "coke", "pepsi"),
-    "juice": ("juice", "lemonade", "orange", "apple", "fresh"),
+    "juice": ("juice", "lemonade"),
     "shake": ("shake", "milkshake", "smoothie"),
     "tea": ("tea", "chai", "matcha", "iced tea"),
     "coffee": ("coffee", "espresso", "latte", "cappuccino", "americano", "mocha"),

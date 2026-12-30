@@ -12,7 +12,7 @@ from django.core.cache import cache
 from django.db import close_old_connections, transaction
 
 
-UPSELL_CACHE_SCHEMA_VERSION = "v2"
+UPSELL_CACHE_SCHEMA_VERSION = "v3"
 logger = logging.getLogger(__name__)
 
 _warm_jobs_lock = threading.Lock()

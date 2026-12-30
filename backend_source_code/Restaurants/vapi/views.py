@@ -1,12 +1,13 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import IsAuthenticated
 from .serializers import AssistanceCreateSerializer
 from restaurant.models import Restaurant
 from .models import Assistance
 from restaurant.models import Restaurant
 import requests
+from django.utils import timezone
 import json
 import re
 
@@ -32,7 +33,7 @@ def sanitize_name(restaurant_name):
 
 
 class CreateAssistantView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self, request):
         # Step 1: Validate incoming data using the serializer
@@ -118,11 +119,7 @@ class CreateAssistantView(APIView):
 
     def get_restaurant(self, user):
         """ Fetch the restaurant associated with the user """
-        try:
-            restaurant = Restaurant.objects.get(owner=user)
-            return restaurant
-        except Restaurant.DoesNotExist:
-            return None
+        return Restaurant.objects.filter(owner=user).order_by('id').first()
 
     def create_phone_number(self, twilio_number, twilio_account_sid, twilio_auth_token, restaurant_name,assistant_id):
         """ Create the phone number using VAPI """
@@ -171,7 +168,7 @@ class CreateAssistantView(APIView):
                 - cell_number: Ask **"May I have your phone number to send the confirmation?"**
                 - reservation_time: 
                 - Ask: **"Please Tell me the date just tell me date and month"**
-                    - Add current year (2025) automatically
+                    - Add the current year ({timezone.now().year}) automatically
                     - Arrange them to YYYY-MM-DD for ISO format
                 - Then ask: **"What time? For example, 7:30 PM"**
                 - Combine the responses and convert them to ISO 8601 format like "YYYY-MM-DDTHH:MM:SSZ"
@@ -179,7 +176,7 @@ class CreateAssistantView(APIView):
                 ---
                 After collecting this information, repeat back the name and phone number for confirmation: 
 
-                **"Just to confirm — your name is {customer_name} and your phone number is {cell_number}, is that correct?"**  
+                **"Just to confirm — your name is {{customer_name}} and your phone number is {{cell_number}}, is that correct?"**  
 
                 👉 If the customer confirms positively (e.g., says "yes," "that's correct," or gives similar positive feedback), proceed to Step 2.  
                 If the customer indicates an error, politely ask again for the correct information before proceeding.
@@ -317,7 +314,7 @@ class CreateAssistantView(APIView):
 
 
 class UpdateAssistantNumber(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def post(self,request):
         serializer = AssistanceCreateSerializer(data=request.data)
@@ -334,7 +331,9 @@ class UpdateAssistantNumber(APIView):
         twilio_account_sid = data["twilio_account_sid"]
         twilio_auth_token = data["twilio_auth_token"]
 
-        assistance = Assistance.objects.get(restaurant=restaurant)
+        assistance = Assistance.objects.filter(restaurant=restaurant).first()
+        if not assistance:
+            return Response({"error": "No assistance found for this restaurant."}, status=status.HTTP_404_NOT_FOUND)
 
         if restaurant.phone_number != twilio_number :
             restaurant.phone_number = twilio_number
@@ -381,18 +380,14 @@ class UpdateAssistantNumber(APIView):
     
     def get_restaurant(self, user):
         """ Fetch the restaurant associated with the user """
-        try:
-            restaurant = Restaurant.objects.get(owner=user)
-            return restaurant
-        except Restaurant.DoesNotExist:
-            return None
+        return Restaurant.objects.filter(owner=user).order_by('id').first()
         
 
 
 
 
 class GetRestaurantAssistanceView(APIView):
-    permission_classes = [AllowAny]
+    permission_classes = [IsAuthenticated]
 
     def get(self, request):
         # Step 1: Get the restaurant of the logged-in user
@@ -420,8 +415,4 @@ class GetRestaurantAssistanceView(APIView):
 
     def get_restaurant(self, user):
         """ Fetch the restaurant associated with the user """
-        try:
-            restaurant = Restaurant.objects.get(owner=user)
-            return restaurant
-        except Restaurant.DoesNotExist:
-            return None
+        return Restaurant.objects.filter(owner=user).order_by('id').first()

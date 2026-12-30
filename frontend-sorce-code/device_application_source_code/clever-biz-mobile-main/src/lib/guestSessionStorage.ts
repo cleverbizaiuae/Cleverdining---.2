@@ -1,6 +1,9 @@
 import { resetUpsellSession } from "./upsellSession";
 
+export const GUEST_CONTACT_KEY = "cb_guest_contact";
+
 const SESSION_KEYS = [
+  GUEST_CONTACT_KEY,
   "userInfo",
   "guest_session_token",
   "guest_session_id",

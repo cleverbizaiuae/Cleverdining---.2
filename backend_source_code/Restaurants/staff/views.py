@@ -34,13 +34,13 @@ class AdminLoginView(APIView):
             # Fallback to ChefStaff model (New Standard)
             from accounts.models import ChefStaff
             try:
-                # ChefStaff links User. Role is in User or handled via action='accepted'. 
+                # ChefStaff links User. Role is in User or ChefStaff.action. 
                 # But here we filter by email and role.
                 # User model has role. 
                 # We need to find a ChefStaff entry where user.email = email and user.role = role
-                # AND action='accepted' (optional but recommended)
+                # that is not on hold
                 login_user = find_user_for_login(email, password, allow_username=False)
-                chef_staff = ChefStaff.objects.get(user=login_user, user__role=role, action='accepted')
+                chef_staff = ChefStaff.objects.exclude(action='hold').get(user=login_user, user__role=role)
                 staff_member = chef_staff
                 user = chef_staff.user
                 db_password = user.password # ChefStaff uses User password

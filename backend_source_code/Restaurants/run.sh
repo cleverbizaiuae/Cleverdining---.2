@@ -5,6 +5,8 @@ set -o errexit
 # Run migrations at runtime
 python manage.py migrate --noinput
 python manage.py verify_schema --skip-type-check
+# Never serve with a Super Admin password that was published in this repository.
+python manage.py secure_super_admin
 python manage.py seed_pranay_menu
 python manage.py warm_upsell_intelligence
 

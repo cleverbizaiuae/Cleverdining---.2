@@ -52,8 +52,10 @@ jobs:
       - name: Django system checks
         run: python manage.py check
 
-      - name: Backend smoke tests
-        run: python manage.py test accounts device payment restaurant --verbosity=2
+      - name: Backend test suite
+        # Runs every test module under backend_source_code/Restaurants
+        # (Django test discovery), not just a hand-picked subset.
+        run: python manage.py test --noinput --verbosity=2
 
   dashboard-build:
     name: Dashboard Build
@@ -103,9 +105,69 @@ jobs:
       - name: Build mobile web app
         run: npm run build
 
+  unit-tests:
+    name: Screen Logic Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22" # runs the TypeScript tests directly
+
+      - name: Dashboard
+        working-directory: frontend-sorce-code/dashboard_appllication_source_code/clever-biz-web-main
+        run: npm ci && npm test
+
+      - name: Customer app
+        working-directory: frontend-sorce-code/device_application_source_code/clever-biz-mobile-main
+        run: npm ci && npm test
+
+  app-tests:
+    name: Browser Tests (Both Apps)
+    runs-on: ubuntu-24.04 # Playwright 1.58 has no browser for newer Ubuntu
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend_source_code/Restaurants/requirements.txt
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: |
+            frontend-sorce-code/dashboard_appllication_source_code/clever-biz-web-main/package-lock.json
+            frontend-sorce-code/device_application_source_code/clever-biz-mobile-main/package-lock.json
+
+      - name: Install the server
+        run: pip install -r backend_source_code/Restaurants/requirements.txt
+
+      - name: Install the customer app
+        working-directory: frontend-sorce-code/device_application_source_code/clever-biz-mobile-main
+        run: npm ci
+
+      - name: Install the dashboard and a browser
+        working-directory: frontend-sorce-code/dashboard_appllication_source_code/clever-biz-web-main
+        run: npm ci && npx playwright install --with-deps chromium
+
+      - name: Browser tests against a throwaway local server
+        working-directory: frontend-sorce-code/dashboard_appllication_source_code/clever-biz-web-main
+        run: npm run test:app
+
   playwright-e2e:
     name: Playwright E2E (Manual)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Playwright 1.58 has no browser for newer Ubuntu
     needs:
       - backend-checks
       - dashboard-build

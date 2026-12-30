@@ -24,6 +24,7 @@ from device.views import (
     PublicDeviceListView,
     ResolveTableView,
 )
+from .qr_access import guest_contact, guest_context
 
 
 router = DefaultRouter()
@@ -38,6 +39,9 @@ urlpatterns = [
     path('devices/', PublicDeviceListView.as_view(), name='public-devices'),
     path('devices/<uuid:uuid>/', PublicDeviceByUUIDView.as_view(), name='public-device-by-uuid'),
     path('resolve-table/', ResolveTableView.as_view(), name='resolve-table'),
+    path('qr/resolve-table/', ResolveTableView.as_view(private_guest=True), name='qr-resolve-table'),
+    path('qr/context/', guest_context, name='qr-guest-context'),
+    path('qr/contact/', guest_contact, name='qr-guest-contact'),
     path('session/heartbeat/', GuestSessionHeartbeatView.as_view(), name='guest-session-heartbeat'),
     path('orders/', OrderCreateAPIView.as_view(), name='order-create'),
     path('orders/<int:pk>/cancel/', OrderCancelAPIView.as_view(), name='order-cancel'),

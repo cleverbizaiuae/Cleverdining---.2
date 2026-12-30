@@ -4,7 +4,7 @@ from .views import (
     CrmCustomerDetailAPIView,
     CrmCustomerListAPIView,
     GameLeaderboardAPIView,
-    GameScoreAPIView,
+    GameScoreAPIView, PlayerRegistration,
     LoyaltyEarnAPIView,
     LoyaltyHistoryAPIView,
     LoyaltyRedeemAPIView,
@@ -12,8 +12,10 @@ from .views import (
 )
 
 urlpatterns = [
+    path("customers/lookup", PlayerRegistration.as_view()),
     path("crm/customers", CrmCustomerListAPIView.as_view(), name="crm-customers"),
     path("crm/customers/", CrmCustomerListAPIView.as_view(), name="crm-customers-slash"),
+    path("crm/customers/export/", CrmCustomerListAPIView.as_view(export=True), name="crm-customers-export"),
     path("super/crm/customers", SuperCrmCustomerListAPIView.as_view(), name="super-crm-customers"),
     path("super/crm/customers/", SuperCrmCustomerListAPIView.as_view(), name="super-crm-customers-slash"),
     path("crm/customers/<uuid:customer_id>", CrmCustomerDetailAPIView.as_view(), name="crm-customer-detail"),

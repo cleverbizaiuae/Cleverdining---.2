@@ -176,6 +176,10 @@ class RegionRegistrationTests(TestCase):
         self.assertEqual((restaurant.region, restaurant.currency), ("UAE", "AED"))
 
     def test_super_admin_creates_ghana_restaurant(self):
+        self.client.force_authenticate(User.objects.create_user(
+            username="platform", email="platform@example.com", password="test-password",
+            role="admin", is_staff=True, is_superuser=True,
+        ))
         response = self.client.post(
             "/owners/registered-restaurants/",
             {
@@ -195,6 +199,10 @@ class RegionRegistrationTests(TestCase):
         self.assertEqual((restaurant.region, restaurant.currency, restaurant.country), ("GH", "GHS", "Ghana"))
 
     def test_super_admin_create_rejects_unknown_region(self):
+        self.client.force_authenticate(User.objects.create_user(
+            username="platform", email="platform@example.com", password="test-password",
+            role="admin", is_staff=True, is_superuser=True,
+        ))
         response = self.client.post(
             "/owners/registered-restaurants/",
             {
@@ -215,6 +223,10 @@ class RegionRegistrationTests(TestCase):
 class SuperAdminRegionUpdateTests(TestCase):
     def setUp(self):
         self.client = APIClient()
+        self.client.force_authenticate(User.objects.create_user(
+            username="platform", email="platform@example.com", password="test-password",
+            role="admin", is_staff=True, is_superuser=True,
+        ))
         owner = User.objects.create_user(
             email="move-owner@example.com",
             username="Move Owner",
