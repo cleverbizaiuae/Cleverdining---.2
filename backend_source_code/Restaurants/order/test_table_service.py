@@ -7,7 +7,8 @@ from rest_framework.test import APIClient
 
 from accounts.models import ChefStaff, User
 from category.models import Category
-from device.models import Device
+from customer.models import Customer, CustomerRestaurantLink
+from device.models import Device, Reservation
 from item.models import Item
 from restaurant.models import BrandConfig, Restaurant
 from .models import Order, OrderItem, ServiceTableSession, ServiceTicket
@@ -161,6 +162,31 @@ class TableServiceTests(TestCase):
         path = f'/api/staff/tables/{self.table.pk}/close/'
         self.assertEqual(self.api(self.waiter).post(path).status_code, 200)
 
+    def test_owner_sales_figures_include_table_service(self):
+        food = ServiceTicket.objects.get(pk=self.send(self.draft(self.food_item))['orderId'])
+        def drink():
+            return self.draft(self.drink, 'bar', sessionId=str(food.session_id),
+                              items=[{'foodItemId': self.drink.pk, 'quantity': 2,
+                                      'selectedOptions': {'serve': 'single'}}])
+
+        drinks = ServiceTicket.objects.get(pk=self.send(drink())['orderId'])
+        cancelled = ServiceTicket.objects.get(pk=self.send(drink())['orderId'])
+        ServiceTicket.objects.filter(pk=food.pk).update(status='delivered', paid_amount=food.total)
+        ServiceTicket.objects.filter(pk=cancelled.pk).update(status='cancelled')
+        ServiceTicket.objects.filter(pk=drinks.pk).update(group_id=food.group_id)
+        qr_order = Order.objects.create(restaurant=self.restaurant, device=self.table, total_price=20, status='completed',
+                                        payment_status='paid', amount_paid=20)
+        OrderItem.objects.create(order=qr_order, item=self.food_item, quantity=1, price=20)
+        owner, expected = self.api(self.owner), float(food.total) + 20
+
+        today = owner.get('/api/daily-stats').json()
+        self.assertEqual((today['totalRevenue'], today['totalOrders']), (expected, 2))
+        chart = owner.get('/api/analytics/sales').json()
+        self.assertEqual((sum(chart['revenue']), sum(chart['orders'])), (expected, 2))
+        self.assertEqual(owner.get('/owners/orders/analytics/').status_code, 200)
+        sold = {row['item_name']: row['total_quantity_sold'] for row in owner.get('/owners/most-selling-items/').json()}
+        self.assertEqual(sold, {'Pasta': 3, 'Spritz': 2})
+
     def test_session_opener_can_collect_tickets_submitted_by_another_account(self):
         ticket = self.send(self.draft(self.food_item))['orderId']
         ServiceTicket.objects.filter(pk=ticket).update(waiter=self.owner)
@@ -252,3 +278,17 @@ class TableServiceTests(TestCase):
         self.assertEqual(admin.patch(path, {'hasBar': True}, format='json').status_code, 200)
         restored = owner.get('/owners/chef-staff/').json()['results']
         self.assertTrue(any(member['email'] == details['email'] for member in restored))
+
+    def test_station_shows_booked_guest_allergies_and_skips_empty_tickets(self):
+        guest = Customer.objects.create(phone='+971500000001', name='Booked guest')
+        CustomerRestaurantLink.objects.create(customer=guest, restaurant=self.restaurant, dietary='Shellfish')
+        booking = Reservation.objects.create(
+            restaurant=self.restaurant, device=self.table, customer_name='Booked guest', guest_no=2, cell_number='971500000001',
+            reservation_time=timezone.now(), status='seated', actual_seated_time=timezone.now() - timedelta(days=1),
+        )
+        ticket = self.send(self.draft(self.food_item))['orderId']
+        self.assertEqual(self.snapshot(self.chef)['tickets'][0]['guestAllergies'], '')
+        Reservation.objects.filter(pk=booking.pk).update(actual_seated_time=timezone.now())
+        self.assertEqual(self.snapshot(self.chef)['tickets'][0]['guestAllergies'], 'Shellfish')
+        ServiceTicket.objects.get(pk=ticket).lines.all().delete()
+        self.assertEqual(self.snapshot(self.chef)['tickets'], [])

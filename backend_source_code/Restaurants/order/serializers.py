@@ -1,12 +1,12 @@
 from rest_framework import serializers
 from .models import Order, OrderItem, Cart, CartItem, QrStationTicket
 from item.models import Item
-from category.models import Category
 from restaurant.models import Restaurant
 from restaurant.inventory_stock import snapshots_for
 from .schema_guard import ensure_order_notes_column
+from .service_orders import station_for
+from .payment_totals import order_cash_due, order_paid_amount
 from decimal import Decimal
-from django.db.models import Sum
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
 
@@ -14,10 +14,18 @@ class OrderItemSerializer(serializers.ModelSerializer):
     item_name = serializers.SerializerMethodField()
     item_id = serializers.IntegerField(read_only=True)
     image = serializers.SerializerMethodField()
+    paid_quantity = serializers.SerializerMethodField()
     
     class Meta:
         model = OrderItem
-        fields = ['item_id', 'item_name', 'quantity', 'price', 'image']
+        fields = ['item_id', 'item_name', 'quantity', 'price', 'image', 'notes', 'allergies', 'allergy', 'paid_quantity']
+
+    def get_paid_quantity(self, obj):
+        """How many of this item guests already paid for; only the guest's own list asks."""
+        if not self.context.get('include_paid_items'):
+            return None
+        bill_item = getattr(obj, 'bill_item', None)
+        return int(bill_item.paid_quantity) if bill_item else 0
     
     def get_image(self, obj):
         if obj.item and obj.item.image1:
@@ -38,9 +46,12 @@ class OrderItemSerializer(serializers.ModelSerializer):
 
 class OrderItemCreateSerializer(serializers.ModelSerializer):
     quantity = serializers.IntegerField(min_value=1, max_value=100)
+    notes = serializers.CharField(max_length=1000, allow_blank=True, default='')
+    allergies = serializers.CharField(max_length=1000, allow_blank=True, default='')
+
     class Meta:
         model = OrderItem
-        fields = ['item', 'quantity']
+        fields = ['item', 'quantity', 'notes', 'allergies', 'allergy']
 
 
 class UpsellAcceptanceCreateSerializer(serializers.Serializer):
@@ -55,6 +66,7 @@ class UpsellAcceptanceCreateSerializer(serializers.Serializer):
 class OrderCreateSerializerFixed(serializers.ModelSerializer):
     order_items = OrderItemCreateSerializer(many=True, allow_empty=False, max_length=100)
     notes = serializers.CharField(required=False, allow_blank=True, allow_null=True, max_length=4000)
+    allergies = serializers.CharField(required=False, allow_blank=True, max_length=2000)
     special_request = serializers.CharField(required=False, allow_blank=True, allow_null=True, write_only=True, max_length=4000)
     request_id = serializers.UUIDField(required=False, write_only=True)
     upsell_session_id = serializers.CharField(required=False, allow_blank=True, max_length=120, write_only=True)
@@ -67,6 +79,7 @@ class OrderCreateSerializerFixed(serializers.ModelSerializer):
             'restaurant',
             'order_items',
             'notes',
+            'allergies',
             'special_request',
             'request_id',
             'upsell_session_id',
@@ -97,7 +110,7 @@ class OrderCreateSerializerFixed(serializers.ModelSerializer):
         order = Order.objects.create(**validated_data)
         total = Decimal('0.00')
         today = restaurant.service_date()
-        catalog = Item.objects.select_related('category').filter(restaurant=restaurant, pk__in=[
+        catalog = Item.objects.filter(restaurant=restaurant, pk__in=[
             entry['item'].pk for entry in order_items_data
         ]).in_bulk()
         lines = []
@@ -120,10 +133,11 @@ class OrderCreateSerializerFixed(serializers.ModelSerializer):
                 discount_amount = (item.price * item.discount_percentage) / 100
                 final_price = item.price - discount_amount
             
-            station = Item.Station.BAR if restaurant.has_bar and item.category.menu_section == Category.MenuSection.BAR else Item.Station.KITCHEN
             final_price = final_price.quantize(Decimal('0.01'))
-            lines.append(OrderItem(order=order, item=item, quantity=quantity, price=final_price, station_id=station,
-                                   item_name_snapshot=item.item_name, recipe_snapshot=snapshots.get(item.pk)))
+            lines.append(OrderItem(order=order, item=item, quantity=quantity, price=final_price, station_id=station_for(item, restaurant),
+                                   item_name_snapshot=item.item_name, recipe_snapshot=snapshots.get(item.pk),
+                                   notes=item_data['notes'], allergies=item_data['allergies'],
+                                   allergy=item_data.get('allergy', False) or bool(item_data['allergies'])))
             total += final_price * quantity
 
         OrderItem.objects.bulk_create(lines)
@@ -175,6 +189,7 @@ class OrderDetailSerializer(serializers.ModelSerializer):
     amountPaid = serializers.SerializerMethodField()
     remaining_amount = serializers.SerializerMethodField()
     remainingAmount = serializers.SerializerMethodField()
+    cash_due = serializers.SerializerMethodField()
     is_fully_paid = serializers.SerializerMethodField()
     isFullyPaid = serializers.SerializerMethodField()
     is_partially_paid = serializers.SerializerMethodField()
@@ -183,6 +198,13 @@ class OrderDetailSerializer(serializers.ModelSerializer):
     payment_progress = serializers.SerializerMethodField()
     isWalkIn = serializers.BooleanField(source='is_walk_in', read_only=True)
     station_tickets = serializers.SerializerMethodField()
+    visit_open = serializers.SerializerMethodField()
+
+    def get_visit_open(self, obj):
+        # Only the guest's own list asks; staff lists would query per order.
+        if not self.context.get('include_paid_items'):
+            return None
+        return bool(obj.guest_session_id and obj.guest_session.is_active)
 
     def get_station_tickets(self, obj):
         if not obj.guest_session_id or not self.context.get('include_stations'):
@@ -205,35 +227,12 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             return getattr(obj, cache_key)
 
         total = Decimal(str(obj.total_price or 0)).quantize(Decimal("0.01"))
-        paid = Decimal(str(getattr(obj, "amount_paid", 0) or 0)).quantize(Decimal("0.01"))
-        bill_status = "fully_paid" if str(obj.payment_status or "").lower() == "paid" else "unpaid"
-
+        paid = order_paid_amount(obj)
         try:
-            bill = obj.bill
+            bill_status = str(obj.bill.payment_status or "unpaid").lower()
         except Exception:
-            bill = None
+            bill_status = "unpaid"
 
-        if bill is not None:
-            paid = max(paid, Decimal(str(bill.paid_amount or 0)).quantize(Decimal("0.01")))
-            bill_status = str(bill.payment_status or bill_status).lower()
-        else:
-            try:
-                from payment.models import Payment
-                paid = Payment.objects.filter(
-                    order=obj,
-                    status__in=["completed", "paid", "succeeded", "success"],
-                ).aggregate(total=Sum("amount")).get("total") or Decimal("0.00")
-                paid = Decimal(str(paid)).quantize(Decimal("0.01"))
-            except Exception:
-                if str(obj.payment_status or "").lower() in {"paid", "completed", "succeeded", "success"}:
-                    paid = total
-                else:
-                    paid = Decimal("0.00")
-
-        if str(obj.payment_status or "").lower() in {"paid", "completed", "succeeded", "success"}:
-            paid = max(paid, total)
-
-        paid = min(max(paid, Decimal("0.00")), total)
         remaining = max(total - paid, Decimal("0.00")).quantize(Decimal("0.01"))
         is_fully_paid = remaining <= Decimal("0.001")
         is_partially_paid = paid > Decimal("0.001") and not is_fully_paid
@@ -266,6 +265,10 @@ class OrderDetailSerializer(serializers.ModelSerializer):
     def get_remainingAmount(self, obj):
         return self.get_remaining_amount(obj)
 
+    def get_cash_due(self, obj):
+        due = order_cash_due(obj)
+        return None if due is None else self._money(due)
+
     def get_is_fully_paid(self, obj):
         return self._payment_snapshot(obj)["is_fully_paid"]
 
@@ -297,7 +300,7 @@ class OrderDetailSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Order
-        fields = ['id', 'order_items', 'station_tickets', 'status','payment_status','total_price', 'amount_paid', 'amountPaid', 'remaining_amount', 'remainingAmount', 'is_fully_paid', 'isFullyPaid', 'is_partially_paid', 'isPartiallyPaid', 'bill_payment_status', 'payment_progress', 'tip_amount', 'tip_type', 'notes', 'special_request', 'is_walk_in', 'isWalkIn', 'created_time', 'updated_time', 'device', 'restaurant','device_name', 'device_table_name', 'payments', 'restaurant_name', 'currency', 'google_review_url']
+        fields = ['id', 'order_items', 'station_tickets', 'status','payment_status','total_price', 'amount_paid', 'amountPaid', 'remaining_amount', 'remainingAmount', 'cash_due', 'is_fully_paid', 'isFullyPaid', 'is_partially_paid', 'isPartiallyPaid', 'bill_payment_status', 'payment_progress', 'tip_amount', 'tip_type', 'notes', 'allergies', 'special_request', 'is_walk_in', 'isWalkIn', 'created_time', 'updated_time', 'device', 'guest_session_id', 'restaurant','device_name', 'device_table_name', 'payments', 'restaurant_name', 'currency', 'google_review_url', 'visit_open']
 
 class CartItemSerializer(serializers.ModelSerializer):
     item_name = serializers.CharField(source='item.item_name', read_only=True)

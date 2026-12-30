@@ -6,6 +6,7 @@ class ReviewSerializer(serializers.ModelSerializer):
         model = Review
         fields = ['id', 'order', 'device', 'guest_no', 'name', 'rating', 'comment', 'created_time']
         read_only_fields = ['id', 'created_time','device']
+        extra_kwargs = {'rating': {'min_value': 1, 'max_value': 5}, 'guest_no': {'min_value': 1}}
 
 
 

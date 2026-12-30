@@ -20,12 +20,12 @@ function SidebarItem({ item, compact, onNavigate }: { item: NavItem; compact: bo
 }
 
 /** Sidebar, top bar and page frame shared by the restaurant and Super Admin dashboards. */
-export function PortalShell({ storageKey, items, brand, compactBrand, person, title, hideTitle, badge, actions, profile, contentClass, footer, onLogout, children }: {
+export function PortalShell({ storageKey, items, brand, compactBrand, person, title, hideTitle, systemLabel, actions, profile, contentClass, footer, onLogout, children }: {
   storageKey: string; items: NavItem[]; brand: ReactNode; compactBrand: ReactNode;
   /** Who is signed in, shown above Logout. */
   person?: { name: string; role: string };
   title: string; /** The page already shows this title. Screen readers still get it here. */ hideTitle?: boolean;
-  badge?: string; actions?: ReactNode; profile: ReactNode; contentClass: string; footer?: ReactNode; onLogout: () => void; children: ReactNode;
+  /** The ordering system, in plain grey beside the date. */ systemLabel?: string; actions?: ReactNode; profile: ReactNode; contentClass: string; footer?: ReactNode; onLogout: () => void; children: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(storageKey) === "true");
@@ -67,12 +67,13 @@ export function PortalShell({ storageKey, items, brand, compactBrand, person, ti
       </div>
     </aside>
     <div className={`flex min-h-screen min-w-0 flex-1 flex-col transition-[margin] duration-300 ${collapsed ? "lg:ml-20" : "lg:ml-64"}`}>
-      <header className={`sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 sm:h-20 ${badge ? "sm:px-8" : "md:px-5 lg:px-6"}`}>
+      <header className={`sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 sm:h-20 ${systemLabel ? "sm:px-8" : "md:px-5 lg:px-6"}`}>
         <div className="flex min-w-0 items-center gap-4">
           <button type="button" aria-label="Open navigation" className="p-2 text-slate-500 hover:text-[#0055FE] lg:hidden" onClick={() => setOpen(true)}><Menu size={24} strokeWidth={1.8} /></button>
           <div className="min-w-0">
-            <h1 className={hideTitle ? "sr-only" : "truncate font-semibold! text-slate-900"}>{title}{badge && <span className="portal-system-label">{badge}</span>}</h1>
-            <p className="hidden text-xs text-slate-500 sm:block">{new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</p>
+            <h1 className={hideTitle ? "sr-only" : "truncate font-semibold! text-slate-900"}>{title}</h1>
+            <p className="text-xs text-slate-500"><span className="hidden sm:inline">{new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric" })}</span>
+              {systemLabel && <span className="sm:ml-2">{systemLabel}</span>}</p>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-3 border-l border-slate-200 pl-4">{actions}{profile}</div>

@@ -127,7 +127,7 @@ class IsOwnerORStaff(BasePermission):
     def has_permission(self, request, view):
         role = getattr(request.user, 'role', None)
         return hasattr(request.user, 'is_authenticated') and request.user.is_authenticated and (
-            role == 'staff' or role == 'owner'
+            role in ('staff', 'manager', 'owner')
         )
     
 

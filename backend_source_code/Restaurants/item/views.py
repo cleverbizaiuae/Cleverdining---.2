@@ -1,3 +1,5 @@
+from collections import Counter
+
 from rest_framework import viewsets, permissions
 from rest_framework.exceptions import ValidationError, PermissionDenied
 from .models import Item
@@ -19,10 +21,11 @@ from order.models import Order
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from django.db.models import Sum, F
+from django.db.models import Sum
 from django.db import transaction
 from django.db.models.functions import Lower
 from order.models import OrderItem
+from order.service_sales import service_items_sold
 from restaurant.models import Restaurant
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
@@ -375,24 +378,26 @@ class MostSellingItemsAPIView(APIView):
         if not restaurant_ids:
              return Response([])
 
-        # Optimised: Aggregate in DB, Limit to Top 6
-        top_items = (
+        sold = Counter(service_items_sold(restaurant_ids))
+        sold.update(dict(
             OrderItem.objects
             .filter(order__restaurant_id__in=restaurant_ids)
-            .values(item_name=F('item__item_name'))
+            .exclude(order__status__in=['cancelled', 'canceled'])
+            .order_by()
+            .values('item__item_name')
             .annotate(total_quantity=Sum('quantity'))
-            .order_by('-total_quantity')[:6]
-        )
-
-        total_quantity_all = sum(item['total_quantity'] for item in top_items) or 1 # Avoid div/0
+            .values_list('item__item_name', 'total_quantity')
+        ))
+        top_items = sold.most_common(6)
+        total_quantity_all = sum(quantity for _, quantity in top_items) or 1 # Avoid div/0
 
         data = [
             {
-                "item_name": item['item_name'],
-                "total_quantity_sold": item['total_quantity'],
-                "percentage": round((item['total_quantity'] / total_quantity_all) * 100, 2)
+                "item_name": name,
+                "total_quantity_sold": quantity,
+                "percentage": round((quantity / total_quantity_all) * 100, 2)
             }
-            for item in top_items
+            for name, quantity in top_items
         ]
 
         return Response(data)

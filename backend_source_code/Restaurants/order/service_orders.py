@@ -2,7 +2,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from datetime import timedelta
 
 from django.db import IntegrityError, transaction
-from django.db.models import F, OuterRef, Prefetch, Q, Subquery
+from django.db.models import Exists, F, OuterRef, Prefetch, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.utils.dateparse import parse_datetime
 from django.utils import timezone
@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from accounts.constants import WORKING_STAFF_ACTIONS
 from accounts.models import ChefStaff
 from category.models import Category
+from customer.allergies import saved_allergies
 from device.models import Device, Reservation
 from item.models import Item
 from restaurant.models import BrandConfig, Restaurant
@@ -34,6 +35,8 @@ STATION_ROLES = {'chef': Station.KITCHEN, 'bartender': Station.BAR}
 UNSPECIFIED_VERSION = object()
 UNDO_WINDOW = timedelta(seconds=8)
 COLLECTION_DELAY = timedelta(minutes=30)
+# The host may seat a booking before the waiter opens the table.
+SEATED_BEFORE_OPENING = timedelta(hours=2)
 
 
 def actor_restaurant(request, roles):
@@ -361,8 +364,28 @@ def waiter_tickets(user):
 
 
 def station_tickets(restaurant, station):
-    return active_tickets(restaurant).filter(station_id=station, sent_at__isnull=False,
+    # A ticket with no items left has nothing to prepare.
+    lines = ServiceTicketLine.objects.filter(ticket=OuterRef('pk'))
+    return active_tickets(restaurant).filter(Exists(lines), station_id=station, sent_at__isnull=False,
                                              status__in=[TicketStatus.PENDING, TicketStatus.PREPARING, TicketStatus.READY])
+
+
+def station_rows(tickets, restaurant):
+    """Tickets for the kitchen or bar, with the allergies saved for the seated booking's guest."""
+    tickets = list(tickets)
+    phones = {}
+    bookings = Reservation.objects.filter(
+        restaurant=restaurant, device__in={ticket.session.table_id for ticket in tickets},
+        status='seated', actual_seated_time__isnull=False,
+    ).order_by('actual_seated_time')
+    for booking in bookings:
+        for ticket in tickets:
+            if (ticket.session.table_id == booking.device_id
+                    and booking.actual_seated_time >= ticket.session.opened_at - SEATED_BEFORE_OPENING):
+                phones[ticket.pk] = booking.cell_number
+    saved = saved_allergies(restaurant, set(phones.values()))
+    return [{**ticket_to_dict(ticket, station_only=True), 'guestAllergies': saved.get(phones.get(ticket.pk), '')}
+            for ticket in tickets]
 
 
 @api_view(['GET'])
@@ -381,7 +404,7 @@ def service_snapshot(request):
         )).select_related('session__table').prefetch_related('lines')
         return Response({'restaurant': {'id': restaurant.pk, 'name': restaurant.resturent_name, 'timezone': restaurant.timezone,
                                         'stationLabel': restaurant.bar_label if station == Station.BAR else 'Kitchen'},
-                         'tickets': [ticket_to_dict(ticket, station_only=True) for ticket in visible]})
+                         'tickets': station_rows(visible, restaurant)})
     orders = active_tickets(restaurant).select_related('session__table').prefetch_related('lines')
     if role == 'staff':
         orders = orders.filter(waiter_tickets(request.user))
@@ -435,7 +458,7 @@ def station_ticket_detail(request, ticket_id):
             timeline.append({'id': event.pk, 'fromStatus': event.detail['fromStatus'], 'toStatus': event.detail['toStatus'],
                              'actor': (event.actor.get_full_name() or event.actor.username) if event.actor else None,
                              'createdAt': event.created_at})
-    return Response({**ticket_to_dict(ticket, station_only=True), 'timeline': timeline})
+    return Response({**station_rows([ticket], restaurant)[0], 'timeline': timeline})
 
 
 @api_view(['GET'])

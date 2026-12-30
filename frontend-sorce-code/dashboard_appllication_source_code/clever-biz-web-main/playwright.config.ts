@@ -47,6 +47,7 @@ const WS_BASE_URL =
 
 export default defineConfig({
   testDir: "./tests",
+  testIgnore: "app/**", // these have their own playwright.app.config.ts
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
   globalSetup: "./global-setup.ts",

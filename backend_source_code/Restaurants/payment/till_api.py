@@ -295,7 +295,11 @@ class CashierTillView(APIView):
             if not ticket.guest_session.is_active and ticket.status != 'awaiting_cash':
                 raise ServiceConflict('This guest session is closed.')
             total, paid, table = ticket.total_price, ticket.amount_paid, ticket.device.table_name
-        if ticket.status == 'cancelled' or amount > total - paid:
+        # A guest who asked to pay for their own dishes in cash may have added a tip.
+        guest_tip = 0 if is_ts else ticket.payments.filter(
+            status='pending', provider='cash', bill__isnull=False,
+        ).aggregate(tip=Sum('tip_amount'))['tip'] or 0
+        if ticket.status == 'cancelled' or amount > total - paid + guest_tip:
             raise ServiceConflict('Enter an amount within the outstanding balance for an active order.')
         payment = None
         if is_ts:

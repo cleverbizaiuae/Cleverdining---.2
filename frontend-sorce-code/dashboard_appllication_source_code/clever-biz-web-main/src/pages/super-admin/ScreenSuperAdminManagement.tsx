@@ -235,43 +235,19 @@ const ScreenSuperAdminManagement = () => {
         },
     });
 
-    // --- Mutations with Optimistic Updates (works without backend) ---
+    // --- Mutations ---
     const updateStatusMutation = useMutation({
-        mutationFn: async ({ id, status }: { id: string; status: string }) => {
-            // Try API call first
-            try {
-                const response = await axiosInstance.patch(`/owners/registered-restaurants/${id}/`, { status });
-                return response.data;
-            } catch {
-                // If API fails, return the update data for optimistic update
-                return { id, status };
-            }
-        },
-        onMutate: async ({ id, status }) => {
-            // Cancel outgoing refetches
-            await queryClient.cancelQueries({ queryKey: ['registered-restaurants'] });
-
-            // Snapshot previous value
-            const previousRestaurants = queryClient.getQueryData<RegisteredRestaurant[]>(['registered-restaurants']);
-
-            // Optimistically update the cache
-            queryClient.setQueryData<RegisteredRestaurant[]>(['registered-restaurants'], (old) =>
-                old?.map(r => r.id === id ? { ...r, status: status as 'active' | 'on_hold' } : r) || []
-            );
-
-            return { previousRestaurants };
-        },
-        onSuccess: () => {
+        mutationFn: ({ id, status }: { id: string; status: string }) =>
+            axiosInstance.patch(`/owners/registered-restaurants/${id}/`, { status }),
+        onSuccess: (_response, { id, status }) => {
             invalidateApiCache("registered-restaurants");
-            toast.success("Status updated");
+            queryClient.setQueriesData<RegisteredRestaurant[]>({ queryKey: ['registered-restaurants'] }, (rows) =>
+                rows?.map((row) => row.id === id ? { ...row, status: status as RegisteredRestaurant["status"] } : row)
+            );
+            setSelectedRestaurant((row) => row?.id === id ? { ...row, status: status as RegisteredRestaurant["status"] } : row);
+            toast.success(status === "on_hold" ? "Restaurant put on hold." : "Restaurant is active again.");
         },
-        onError: (_err, _vars, context) => {
-            // Rollback on error
-            if (context?.previousRestaurants) {
-                queryClient.setQueryData(['registered-restaurants'], context.previousRestaurants);
-            }
-            toast.error("Failed to update status");
-        }
+        onError: () => toast.error("The status was not changed. Please try again."),
     });
 
     const updateRestaurantMutation = useMutation({
@@ -375,38 +351,19 @@ const ScreenSuperAdminManagement = () => {
     });
 
     const deleteRestaurantMutation = useMutation({
-        mutationFn: async (id: string) => {
-            try {
-                const response = await axiosInstance.delete(`/owners/registered-restaurants/${id}/`);
-                return response.data;
-            } catch {
-                return { id };
-            }
-        },
-        onMutate: async (id) => {
-            await queryClient.cancelQueries({ queryKey: ['registered-restaurants'] });
-            const previousRestaurants = queryClient.getQueryData<RegisteredRestaurant[]>(['registered-restaurants']);
-
-            queryClient.setQueryData<RegisteredRestaurant[]>(['registered-restaurants'], (old) =>
-                old?.filter(r => r.id !== id) || []
-            );
-
-            return { previousRestaurants };
-        },
-        onSuccess: () => {
+        mutationFn: (id: string) => axiosInstance.delete(`/owners/registered-restaurants/${id}/`),
+        onSuccess: (_response, id) => {
             invalidateApiCache("registered-restaurants");
+            queryClient.setQueriesData<RegisteredRestaurant[]>({ queryKey: ['registered-restaurants'] }, (rows) =>
+                rows?.filter((row) => row.id !== id)
+            );
             toast.success("Restaurant deleted");
             setIsDeleteOpen(false);
             setRestaurantToDelete(null);
             setDeleteConfirmText("");
             setSelectedRestaurant(null);
         },
-        onError: (_err, _vars, context) => {
-            if (context?.previousRestaurants) {
-                queryClient.setQueryData(['registered-restaurants'], context.previousRestaurants);
-            }
-            toast.error("Failed to delete");
-        }
+        onError: () => toast.error("The restaurant was not deleted. Please try again."),
     });
 
     // --- Computed ---
@@ -607,7 +564,7 @@ const ScreenSuperAdminManagement = () => {
                     <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl">
                         <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-amber-50 text-amber-600"><AlertTriangle className="h-5 w-5" /></div>
                         <h3 className="text-lg font-semibold text-slate-900">Put restaurant on hold?</h3>
-                        <p className="mt-2 text-sm text-slate-500">This pauses the account in Super Admin management. Confirm before applying this status change.</p>
+                        <p className="mt-2 text-sm text-slate-500">Guests will not be able to order from their table QR codes, and kitchen and cashier screens stop, until you make it active again.</p>
                         <div className="mt-6 flex justify-end gap-3">
                             <button onClick={() => setPendingStatusChange(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700">Cancel</button>
                             <button onClick={confirmPendingStatusChange} className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-white">Confirm On Hold</button>
@@ -766,16 +723,6 @@ const ScreenSuperAdminManagement = () => {
                                         />
                                     </div>
                                     <div className="col-span-2">
-                                        <label className="block text-xs font-medium text-slate-700 mb-1">Owner Name <span className="text-red-500">*</span></label>
-                                        <input
-                                            type="text"
-                                            value={newRestaurant.ownerName}
-                                            onChange={(e) => setNewRestaurant({ ...newRestaurant, ownerName: e.target.value })}
-                                            placeholder="e.g. John Doe"
-                                            className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-1 focus:ring-[#0055FE] outline-none"
-                                        />
-                                    </div>
-                                    <div className="col-span-2">
                                         <label className="block text-xs font-medium text-slate-700 mb-1">Location / Address <span className="text-red-500">*</span></label>
                                         <input
                                             type="text"
@@ -844,12 +791,6 @@ const ScreenSuperAdminManagement = () => {
                                         <label className="block text-xs font-medium text-slate-700 mb-1">Owner Name <span className="text-red-500">*</span></label>
                                         <input
                                             type="text"
-                                            // Handling owner name in state - assuming we add 'ownerName' to newRestaurant state or use existing fields
-                                            // Ideally we should update the state object definition first. For now, I'll direct map it if I update state.
-                                            // Let's assume I will update state definition in next step. For now capturing in temp field or adding to object.
-                                            // Wait, I can't edit state definition in this tool call. 
-                                            // I will use 'phone' and 'email' which exist. I need to add 'ownerName' to state object later.
-                                            // I'll add a placeholder input that updates 'ownerName' which I'll add to state.
                                             value={(newRestaurant as any).ownerName || ""}
                                             onChange={(e) => setNewRestaurant({ ...newRestaurant, ownerName: e.target.value } as any)}
                                             placeholder="e.g. John Doe"
@@ -1274,10 +1215,6 @@ const ScreenSuperAdminManagement = () => {
                                 <div>
                                     <label className="block text-xs font-medium text-slate-700 mb-1">Country</label>
                                     <input type="text" value={editForm.country} onChange={(e) => setEditForm({ ...editForm, country: e.target.value })} className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-1 focus:ring-[#0055FE] outline-none" />
-                                </div>
-                                <div className="col-span-2">
-                                    <label className="block text-xs font-medium text-slate-700 mb-1">Location / Address</label>
-                                    <input type="text" value={editForm.location} onChange={(e) => setEditForm({ ...editForm, location: e.target.value })} className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-1 focus:ring-[#0055FE] outline-none" />
                                 </div>
                             </div>
                             <div className="grid grid-cols-3 gap-4">

@@ -26,6 +26,7 @@ from .schema_guard import ensure_brand_config_schema
 # Create your views here.
 
 # jwt
+from rest_framework.exceptions import MethodNotAllowed
 from rest_framework.permissions import AllowAny
 
 BRAND_CONFIG_CACHE_SECONDS = 60
@@ -497,7 +498,9 @@ class OwnerRegisterView(APIView):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
     
-    def post(self, request):
+    def post(self, request, pk=None):
+        if pk is not None:
+            raise MethodNotAllowed(request.method)
         import logging
         import traceback
         logger = logging.getLogger(__name__)
@@ -728,12 +731,21 @@ from .models import BusinessDay
 from order.models import Order
 from device.models import GuestSession
 from django.db.models import Sum
+from accounts.access import restaurant_ids_for_user
 from accounts.permissions import IsOwnerChefOrStaff
 
-class BusinessDayViewSet(viewsets.ModelViewSet):
+def paid_orders(business_day):
+    """The day's sales. Staff finish an order as "delivered", so its payment decides."""
+    return Order.objects.filter(business_day=business_day, payment_status='paid').exclude(status='cancelled')
+
+
+class BusinessDayViewSet(viewsets.ReadOnlyModelViewSet):
+    """Days open with the first order and close through `close_day`, so they are never edited directly."""
     permission_classes = [permissions.IsAuthenticated, IsOwnerChefOrStaff]
-    queryset = BusinessDay.objects.all()
     serializer_class = BusinessDaySerializer
+
+    def get_queryset(self):
+        return BusinessDay.objects.filter(restaurant_id__in=restaurant_ids_for_user(self.request.user))
     
     # Custom Serializer just for Response if needed, or stick to logic
     
@@ -762,7 +774,7 @@ class BusinessDayViewSet(viewsets.ModelViewSet):
                 "is_active": True,
                 "opened_at": b_day.opened_at,
                 "total_orders": Order.objects.filter(business_day=b_day).count(),
-                "revenue_so_far": Order.objects.filter(business_day=b_day, status='completed').aggregate(s=Sum('total_price'))['s'] or 0
+                "revenue_so_far": paid_orders(b_day).aggregate(s=Sum('total_price'))['s'] or 0
             })
         else:
             return Response({
@@ -821,7 +833,7 @@ class BusinessDayViewSet(viewsets.ModelViewSet):
         
         if active_orders.exists():
             return Response({
-                "error": "Cannot close day. There are active active orders.",
+                "error": "Some orders are not finished. Mark them delivered or cancelled first.",
                 "blocking_orders": active_orders.values('id', 'status', 'device__table_name')
             }, status=400)
 
@@ -834,7 +846,7 @@ class BusinessDayViewSet(viewsets.ModelViewSet):
         # "Show a clear list of blocking items (tables / orders)"
         if active_sessions.exists():
              return Response({
-                "error": "Cannot close day. Active table sessions exist.",
+                "error": "Guests are still at these tables. Close the tables first.",
                 "blocking_tables": active_sessions.values('device__table_name')
             }, status=400)
 
@@ -845,7 +857,7 @@ class BusinessDayViewSet(viewsets.ModelViewSet):
         from django.utils import timezone
         
         # Calculate totals
-        completed_orders = Order.objects.filter(business_day=b_day, status='completed')
+        completed_orders = paid_orders(b_day)
         
         total_rev = completed_orders.aggregate(s=Sum('total_price'))['s'] or 0
         total_cnt = completed_orders.count()

@@ -15,6 +15,7 @@ class Order(models.Model):
     amount_paid = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
     payment_status = models.CharField(max_length=50, choices=PAYMENT_STATUS, default='unpaid',blank=True,null=True)
     notes = models.TextField(blank=True, null=True)
+    allergies = models.TextField(blank=True, default='')
     # First time the whole order was paid. Kept if the payment is later refunded.
     paid_at = models.DateTimeField(null=True, blank=True, editable=False)
     tip_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0.00)
@@ -51,6 +52,9 @@ class OrderItem(models.Model):
     station_id = models.CharField(max_length=7, choices=Item.Station.choices, default=Item.Station.KITCHEN)
     item_name_snapshot = models.CharField(max_length=255, blank=True)
     recipe_snapshot = models.JSONField(null=True, blank=True)
+    notes = models.TextField(blank=True, default='')
+    allergies = models.TextField(blank=True, default='')
+    allergy = models.BooleanField(default=False)
 
     def get_total_price(self):
         return self.quantity * self.price

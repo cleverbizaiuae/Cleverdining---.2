@@ -1,5 +1,4 @@
 /* Shell and notification panel of the restaurant and Super Admin dashboards. */
-.portal-system-label { display: inline-flex; align-items: center; margin-left: 8px; padding: 2px 6px; border: 1px solid #e2e8f0; border-radius: 6px; background: #f8fafc; color: #64748b; font-size: 12px; font-weight: 500; line-height: 16px; letter-spacing: normal; vertical-align: middle; }
 .portal-backdrop { position: fixed; inset: 0; z-index: 40; background: rgb(0 0 0 / 50%); opacity: 0; pointer-events: none; transition: opacity 200ms ease-out; }
 .portal-backdrop[data-state="open"] { opacity: 1; pointer-events: auto; }
 @media (max-width: 1023px) {

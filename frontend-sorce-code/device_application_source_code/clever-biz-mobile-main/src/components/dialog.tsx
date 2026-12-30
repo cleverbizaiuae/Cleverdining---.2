@@ -17,6 +17,8 @@ import {
 import { getUpsellExcludedItemIds } from "../lib/upsellSession";
 import { getEffectiveItemPrice, getLineTotal, hasItemDiscount } from "../utils/pricing";
 import { getPreparationTimeLabel } from "../utils/preparationTime";
+import { addCartLine, REQUEST_MAX_LENGTH, toLineRequest } from "../context/cart-lines";
+import { AllergyCheckbox } from "./RequestFields";
 
 interface ModalProps {
   isOpen: boolean;
@@ -65,6 +67,8 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
   const [loadError, setLoadError] = useState(false);
   const [showVideo, setShowVideo] = useState(false);
   const [quantity, setQuantity] = useState(1);
+  const [request, setRequest] = useState("");
+  const [isAllergy, setIsAllergy] = useState(false);
   const [isImageLoading, setIsImageLoading] = useState(true);
   const [isAddingToCart, setIsAddingToCart] = useState(false);
   const { cart, addToCart } = useCart();
@@ -128,6 +132,11 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
       cancelled = true;
     };
   }, [isOpen, itemId, initialItem]);
+
+  useEffect(() => {
+    setRequest("");
+    setIsAllergy(false);
+  }, [isOpen, itemId]);
 
   useEffect(() => {
     if (!isOpen || !hasValidItem) return;
@@ -210,6 +219,7 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
       preparation_time_max: item.preparation_time_max,
       preparation_time: item.preparation_time,
       estimated_preparation_time: item.estimated_preparation_time,
+      ...toLineRequest(request, isAllergy),
     };
 
     const added = await addToCart(cartItem, quantity);
@@ -220,14 +230,7 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
     }
     showAddedToCartToast(quantity, item.item_name || "Item");
 
-    const existingCartItem = cart.find((entry) => entry.id === cartItem.id);
-    const nextCart = existingCartItem
-      ? cart.map((entry) =>
-          entry.id === cartItem.id
-            ? { ...entry, quantity: entry.quantity + quantity }
-            : entry
-        )
-      : [...cart, { ...cartItem, quantity }];
+    const nextCart = addCartLine(cart, { ...cartItem, quantity });
     const metrics = summarizeCart(nextCart);
     const addedDetail = {
       item: cartItem,
@@ -344,7 +347,7 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
               </span>
               {hasDiscount && (
                 <span className="ml-2 inline-flex rounded-full bg-brand-accent px-2 py-1 text-[11px] font-bold text-brand-accent-text shadow-sm">
-                  {Number(item.discount_percentage).toFixed(0)}% OFF
+                  {Number(item.discount_percentage)}% OFF
                 </span>
               )}
             </div>
@@ -359,24 +362,28 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
                 {truncatedName}
               </h3>
 
-              <div className="flex items-center justify-center gap-3 text-sm text-muted-foreground">
-                <span className="flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
-                  Popular
+              {preparationTimeLabel && (
+                <span className="flex items-center gap-1 text-sm text-muted-foreground">
+                  <Clock3 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  {preparationTimeLabel}
                 </span>
-                {preparationTimeLabel && (
-                  <>
-                    <span className="h-1 w-1 rounded-full bg-muted-foreground/40" />
-                    <span className="flex items-center gap-1">
-                      <Clock3 className="h-3.5 w-3.5" strokeWidth={1.8} />
-                      {preparationTimeLabel}
-                    </span>
-                  </>
-                )}
-              </div>
+              )}
 
               <p className="text-base text-muted-foreground leading-relaxed max-w-md mx-auto">
                 {loadError ? "Could not load this item. Please close and try again." : item?.description || "No description available for this item."}
               </p>
+            </div>
+            <div className="mt-4 space-y-2">
+              <label className="block text-xs font-medium text-foreground">
+                Allergies or special requests
+                <textarea
+                  value={request}
+                  maxLength={REQUEST_MAX_LENGTH}
+                  onChange={(event) => setRequest(event.target.value)}
+                  className="mt-2 block h-20 w-full resize-y rounded-xl border border-border bg-background px-3 py-2 text-base font-normal text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+                />
+              </label>
+              <AllergyCheckbox checked={isAllergy} onChange={setIsAllergy} />
             </div>
           </div>
 

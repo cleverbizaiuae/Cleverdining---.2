@@ -19,7 +19,33 @@ from datetime import timedelta
 
 logger = logging.getLogger(__name__)
 
-class ChatConsumer(AsyncWebsocketConsumer):
+
+def _works_at_restaurant(user, restaurant_id):
+    """Whether this signed-in user belongs to the restaurant's team, in any role."""
+    from accounts.permissions import IsSuperAdmin
+
+    if not user or not user.is_authenticated or not str(restaurant_id).isdecimal():
+        return False
+    if IsSuperAdmin.allows_user(user) or Restaurant.objects.filter(id=restaurant_id, owner=user).exists():
+        return True
+    return ChefStaff.objects.filter(user=user, restaurant_id=restaurant_id).exclude(action="hold").exists()
+
+
+class LiveUpdatesConsumer(AsyncWebsocketConsumer):
+    """Base for sockets that listen to a shared group."""
+
+    works_at_restaurant = staticmethod(database_sync_to_async(_works_at_restaurant))
+
+    async def dispatch(self, message):
+        # Channels closes the socket when a group event has no handler. One
+        # unexpected event must not cut off a restaurant's live updates.
+        if not hasattr(self, message["type"].replace(".", "_")):
+            logger.warning("%s ignored live event %s", type(self).__name__, message["type"])
+            return
+        await super().dispatch(message)
+
+
+class ChatConsumer(LiveUpdatesConsumer):
     async def connect(self):
         try:
             # SINGLE DELIVERY ROOM ARCHITECTURE
@@ -224,6 +250,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
         }))
 
     async def order_cancelled(self, event):
+        if self.is_guest and not self._chat_event_matches_guest(event):
+            return
         await self.send(text_data=json.dumps({
             "type": "order_cancelled",
             "message": event.get("message", "Your order has been cancelled by the restaurant."),
@@ -366,7 +394,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
 logger = logging.getLogger(__name__)
 
 
-class CallSignalConsumer(AsyncWebsocketConsumer):
+class CallSignalConsumer(LiveUpdatesConsumer):
     async def connect(self):
         self.device_id = self.scope['url_route']['kwargs']['device_id']
         self.user = self.scope['user']
@@ -374,7 +402,7 @@ class CallSignalConsumer(AsyncWebsocketConsumer):
         self.group_name = f"call_room_{self.device_id}_{self.user_info.get('restaurants_id')}"
 
 
-        if self.user and self.user.is_authenticated:
+        if await self._can_call_table():
             await self.channel_layer.group_add(self.group_name, self.channel_name)
             await self.accept()
             logger.debug(f"User {self.user.username} connected to {self.group_name}")
@@ -386,8 +414,13 @@ class CallSignalConsumer(AsyncWebsocketConsumer):
         await self.channel_layer.group_discard(self.group_name, self.channel_name)
         
         # End existing calls if user is present
-        if self.user:
+        if self.user and self.user.is_authenticated:
             await self.end_existing_calls(self.user.id)
+
+    @database_sync_to_async
+    def _can_call_table(self):
+        device = Device.objects.filter(pk=self.device_id).first() if self.device_id.isdecimal() else None
+        return bool(device and _works_at_restaurant(self.user, device.restaurant_id))
 
 
     async def receive(self, text_data=None, bytes_data=None):
@@ -547,7 +580,7 @@ class CallSignalConsumer(AsyncWebsocketConsumer):
 
 
 
-class OrderConsumer(AsyncWebsocketConsumer):
+class OrderConsumer(LiveUpdatesConsumer):
     async def connect(self):
         import sys
         # Retrieve device id from the URL
@@ -581,8 +614,8 @@ class OrderConsumer(AsyncWebsocketConsumer):
             await self.accept()
             print(f"[ORDER-WS] ACCEPTED guest | device={self.device_id} | channel={self.channel_name[:20]}...", file=sys.stderr)
             
-        elif self.scope.get("user") and self.scope["user"].is_authenticated:
-             # Allow staff/admin to join table group
+        elif await self._staff_can_follow_table():
+             # Allow the restaurant's own team to join the table group
              await self.channel_layer.group_add(
                 self.room_group_name,
                 self.channel_name
@@ -608,6 +641,21 @@ class OrderConsumer(AsyncWebsocketConsumer):
                 self.session_group_name,
                 self.channel_name
             )
+
+    @database_sync_to_async
+    def _staff_can_follow_table(self):
+        device = Device.objects.filter(pk=self.device_id).first()
+        return bool(device and _works_at_restaurant(self.scope.get("user"), device.restaurant_id))
+
+    async def session_closed(self, event):
+        await self.send(text_data=json.dumps(event))
+
+    async def payment_completed(self, event):
+        await self.send(text_data=json.dumps({
+            'type': 'payment_status_update',
+            'order_id': event.get('order_id'),
+            'payment_status': event.get('status', ''),
+        }))
 
     # Receive message from the group
     async def order_status_update(self, event):
@@ -699,10 +747,29 @@ class OrderConsumer(AsyncWebsocketConsumer):
 
 
 
-class RestaurantConsumer(AsyncWebsocketConsumer):
+class RestaurantConsumer(LiveUpdatesConsumer):
+    # Menu changes are for everyone. Guests get nothing else about other tables.
+    PUBLIC_EVENTS = frozenset({
+        "item_created", "item_updated", "item_deleted",
+        "category_created", "category_updated", "category_deleted", "subcategory_created",
+    })
+    GUEST_EVENTS = frozenset({
+        "order_created", "order_updated", "order_paid", "order_status_update", "payment_status_update",
+        "session_closed", "chat_cleared",
+    })
+
     async def connect(self):
         self.restaurant_id = self.scope['url_route']['kwargs']['restaurant_id']
         self.room_group_name = f'restaurant_{self.restaurant_id}'
+        self.guest_session = self.scope.get('guest_session')
+
+        if self.guest_session:
+            allowed = await self._guest_is_at_restaurant()
+        else:
+            allowed = await self.works_at_restaurant(self.scope.get('user'), self.restaurant_id)
+        if not allowed:
+            await self.close(code=4003)
+            return
 
         try:
             await self.channel_layer.group_add(self.room_group_name, self.channel_name)
@@ -722,6 +789,36 @@ class RestaurantConsumer(AsyncWebsocketConsumer):
         except Exception:
             pass
 
+
+    @database_sync_to_async
+    def _guest_is_at_restaurant(self):
+        return str(self.guest_session.device.restaurant_id) == str(self.restaurant_id)
+
+    async def dispatch(self, message):
+        if self.scope.get("guest_session") and not message["type"].startswith("websocket."):
+            if message["type"] not in self.PUBLIC_EVENTS and not self._is_for_this_guest(message):
+                return
+        await super().dispatch(message)
+
+    def _is_for_this_guest(self, event):
+        if event["type"] not in self.GUEST_EVENTS:
+            return False
+        order = event.get("order") or {}
+        session_id = event.get("guest_session_id") or event.get("session_id") or order.get("guest_session_id")
+        return bool(session_id) and str(session_id) == str(self.guest_session.id)
+
+    async def payment_update(self, event):
+        # The dashboard listens for the specific event, such as "payment:created".
+        await self.send(text_data=json.dumps({
+            "type": event.get("event") or "payment:updated",
+            "payment": event.get("payment", {}),
+        }))
+
+    async def subcategory_created(self, event):
+        await self.send(text_data=json.dumps({
+            "type": "category_created",
+            "category": event["category"],
+        }))
 
     # Category created
     async def category_created(self, event):
@@ -915,14 +1012,13 @@ class RestaurantConsumer(AsyncWebsocketConsumer):
 
 
 
-class RestaurantCallConsumer(AsyncWebsocketConsumer):
+class RestaurantCallConsumer(LiveUpdatesConsumer):
     async def connect(self):
         self.user = self.scope["user"]
         self.restaurant_id = self.scope["url_route"]["kwargs"]["restaurant_id"]
 
-        if not self.user or (not self.user.is_authenticated and not self.user.is_anonymous):
-            print(f"DEBUG: Connection rejected. User: {self.user}, Authenticated: {self.user.is_authenticated if self.user else 'N/A'}")
-            await self.close()
+        if not await self.works_at_restaurant(self.user, self.restaurant_id):
+            await self.close(code=4003)
             return
 
         # Restaurant-wide group (all users)
@@ -930,11 +1026,8 @@ class RestaurantCallConsumer(AsyncWebsocketConsumer):
         await self.channel_layer.group_add(self.restaurant_group, self.channel_name)
 
         # User-specific group for private messages
-        if self.user and self.user.is_authenticated:
-            self.user_group = f"user_{self.user.id}"
-            await self.channel_layer.group_add(self.user_group, self.channel_name)
-            # End any stale calls for this user
-            await self.end_existing_calls(self.user.id)
+        self.user_group = f"user_{self.user.id}"
+        await self.channel_layer.group_add(self.user_group, self.channel_name)
 
         await self.accept()
 

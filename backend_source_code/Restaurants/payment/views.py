@@ -1,9 +1,9 @@
 import stripe
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from django.shortcuts import render, redirect
 from django.http import JsonResponse
 from order.models import Order
-from django.db.models import Q
+from django.db import transaction
 from .models import Payment, PaymentGateway
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import ValidationError
@@ -17,8 +17,9 @@ from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from order.serializers import OrderDetailSerializer
 from message.models import ChatMessage
+from restaurant.exceptions import validation_text
 from restaurant.region_config import get_region_config
-from .split_bill import build_bill_summary, mark_payment_failed
+from .split_bill import build_bill_summary
 from .schema_guard import ensure_payment_schema
 from .recovery import reconcile_legacy_stripe_gateway
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -153,10 +154,44 @@ class StripeDetailsViewSet(ModelViewSet):
 
 
 
-from .services import PaymentService
+from .services import PaymentService, even_share, table_bill_orders
 
 
 from django.utils.timezone import now
+
+def parse_tip(value):
+    """The tip as money, or None when it is not a valid amount."""
+    try:
+        tip = Decimal(str(value or 0))
+        return tip.quantize(Decimal('0.01')) if tip.is_finite() and tip >= 0 else None
+    except ArithmeticError:
+        return None
+
+
+@transaction.atomic
+def request_cash_tip(orders, tip, session):
+    """Move the table's cash tip onto its first order, replacing an earlier request."""
+    earlier = Payment.objects.filter(
+        order__in=[order.pk for order in orders],
+        provider='cash',
+        status='pending',
+        created_by=f'guest_bulk_cash:{session.id}',
+    )
+    by_order = {order.pk: order for order in orders}
+    changed = {}
+    for payment in earlier:
+        order = by_order[payment.order_id]
+        order.tip_amount -= payment.tip_amount
+        order.total_price -= payment.tip_amount
+        changed[order.pk] = order
+    earlier.update(status='cancelled', cancelled_at=now(), cancel_reason='Replaced by a new cash request')
+    if tip:
+        orders[0].tip_amount += tip
+        orders[0].total_price += tip
+        changed[orders[0].pk] = orders[0]
+    for order in changed.values():
+        order.save(update_fields=['tip_amount', 'total_price', 'updated_time'])
+
 
 class CreateBulkCheckoutSessionView(APIView):
     """
@@ -188,25 +223,10 @@ class CreateBulkCheckoutSessionView(APIView):
         # 2. Get Unpaid Orders
         # Include all checkout-eligible unpaid states.
         # Exclude: only orders that are already PAID
-        eligible_statuses = [
-            'pending',
-            'preparing',
-            'served',
-            'delivered',
-            'completed',
-            'awaiting_cash',
-            'awaiting_payment',
-        ]
         # Include all unpaid orders for the same current table/device to avoid missing orders
         # when session records rotate or split.
-        session_scope = Q(guest_session=session)
-        if not session.is_private and session.created_at:
-            session_scope |= Q(device=session.device, created_time__gte=session.created_at, guest_session__is_private=False)
-        unpaid_orders = Order.objects.filter(
-            session_scope,
-            restaurant=session.device.restaurant,
-            status__in=eligible_statuses,
-        ).exclude(payment_status='paid').distinct()
+        table_orders = table_bill_orders(session, session.device.restaurant)
+        unpaid_orders = table_orders.exclude(payment_status='paid')
         
         if not unpaid_orders.exists():
              return Response({'error': 'No unpaid orders found'}, status=status.HTTP_400_BAD_REQUEST)
@@ -225,11 +245,12 @@ class CreateBulkCheckoutSessionView(APIView):
             split_count = max(2, int(split_count)) if split_count else None
         except (TypeError, ValueError):
             return Response({'error': 'split_count must be a number of 2 or more'}, status=status.HTTP_400_BAD_REQUEST)
-        split_amount = (
-            (total_amount / Decimal(split_count)).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)
-            if split_count
-            else total_amount
-        )
+        split_amount = even_share(list(unpaid_orders), split_count) if split_count else total_amount
+
+        # The tip that this guest adds to this payment.
+        tip_amount = parse_tip(request.data.get('tip_amount'))
+        if tip_amount is None:
+            return Response({'error': 'Invalid tip amount'}, status=status.HTTP_400_BAD_REQUEST)
 
         # Provider
         provider = request.data.get('provider') 
@@ -254,18 +275,20 @@ class CreateBulkCheckoutSessionView(APIView):
                         'split_count': split_count,
                     },
                     created_by=f'guest_bulk_evenly:{session.id}:{split_count}',
+                    tip_amount=tip_amount,
                 )
                 result.update({
                     'is_partial': True,
                     'split_count': split_count,
-                    'amount': str(split_amount),
+                    'amount': str(split_amount + tip_amount),
+                    'tip_amount': str(tip_amount),
                     'total_amount': str(total_amount),
                     'remaining_amount': str(total_amount),
                     'fully_paid': False,
                 })
                 return Response(result)
             except ValidationError as e:
-                return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+                return Response({'error': validation_text(e)}, status=status.HTTP_400_BAD_REQUEST)
             except Exception as e:
                 return Response({'error': f"Payment Init Failed: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -279,15 +302,23 @@ class CreateBulkCheckoutSessionView(APIView):
                 if not all_orders:
                      return Response({'error': 'No orders to process'}, status=400)
 
+                # Staff collect the balance shown on the order, so a cash tip is
+                # added now. It replaces the tip of a cash request made before.
+                request_cash_tip(all_orders, tip_amount, session)
+                total_amount = sum(
+                    max(Decimal(o.total_price) - Decimal(o.amount_paid or 0), Decimal("0"))
+                    for o in all_orders
+                )
+
                 # Record cash as the active payment method without changing the
                 # latest fulfilment status selected by kitchen/staff.
-                for cash_order in all_orders:
+                for position, cash_order in enumerate(all_orders):
                     outstanding = max(
                         Decimal(cash_order.total_price or 0)
                         - Decimal(getattr(cash_order, "amount_paid", 0) or 0),
                         Decimal("0"),
                     )
-                    PaymentService.create_payment(
+                    cash_request = PaymentService.create_payment(
                         order=cash_order,
                         success_url='',
                         cancel_url='',
@@ -296,6 +327,11 @@ class CreateBulkCheckoutSessionView(APIView):
                         metadata={'suppress_cash_alert': True},
                         created_by=f'guest_bulk_cash:{session.id}',
                     )
+                    if tip_amount and position == 0:
+                        # Already part of the amount; kept so a new request can replace it.
+                        Payment.objects.filter(transaction_id=cash_request['transaction_id']).update(
+                            tip_amount=tip_amount,
+                        )
                     cash_order.refresh_from_db()
 
                 first_order = all_orders[0]
@@ -303,7 +339,7 @@ class CreateBulkCheckoutSessionView(APIView):
                 # Safeguard device attribute access
                 table_name = 'Unknown'
                 try:
-                    table_name = session.device.table_number or session.device.table_name or f'Device {session.device_id}'
+                    table_name = session.device.table_name or session.device.table_number or f'Device {session.device_id}'
                 except Exception:
                     table_name = f'Device {session.device_id}'
 
@@ -404,7 +440,8 @@ class CreateBulkCheckoutSessionView(APIView):
                         'guest_session_id': session.id,
                         'primary_order_id': primary_order.id
                      },
-                     created_by='guest_bulk' # Explicitly set created_by for verification logic
+                     created_by='guest_bulk', # Explicitly set created_by for verification logic
+                     tip_amount=tip_amount,
                  )
                  
                  # The result from PaymentService already contains 'url', 'transaction_id', etc.
@@ -413,7 +450,7 @@ class CreateBulkCheckoutSessionView(APIView):
                  return Response(result)
 
              except ValidationError as e:
-                 return Response({'error': str(e)}, status=400)
+                 return Response({'error': validation_text(e)}, status=400)
              except Exception as e:
                  return Response({'error': f"Payment Init Failed: {str(e)}"}, status=500)
 
@@ -467,7 +504,13 @@ class CreateCheckoutSessionView(APIView):
         tip_type = request.data.get('tip_type')
         tip_value = request.data.get('tip_value') # Percentage or Custom Value
 
-        if tip_amount is not None:
+        split_type = str(request.data.get("split_type") or "full_bill").strip().lower()
+        if parse_tip(tip_amount) is None:
+            return Response({'error': 'Invalid tip amount'}, status=status.HTTP_400_BAD_REQUEST)
+        # A guest who pays for their own dishes tips on their own payment.
+        own_tip = parse_tip(tip_amount) if split_type == "my_items" else 0
+
+        if tip_amount is not None and split_type != "my_items":
             try:
                 tip_amount = float(tip_amount)
                 if tip_amount < 0:
@@ -505,7 +548,6 @@ class CreateCheckoutSessionView(APIView):
             except ValueError:
                 return Response({'error': 'Invalid tip amount'}, status=status.HTTP_400_BAD_REQUEST)
 
-        split_type = str(request.data.get("split_type") or "full_bill").strip().lower()
         split_data = None
         if split_type in {"full_bill", "evenly", "my_items"}:
             split_data = {
@@ -525,10 +567,11 @@ class CreateCheckoutSessionView(APIView):
                 provider=provider,
                 split_data=split_data,
                 created_by=created_by,
+                tip_amount=own_tip,
             )
             return Response(result)
         except ValidationError as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': validation_text(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -559,7 +602,7 @@ class SplitBillSummaryView(APIView):
             payload = build_bill_summary(order)
             return Response(payload)
         except ValidationError as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': validation_text(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -600,7 +643,7 @@ class VerifyPaymentView(APIView):
             return Response(result)
 
         except ValidationError as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': validation_text(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -615,7 +658,7 @@ class PaymentWebhookView(APIView):
             PaymentService.handle_webhook(provider, request)
             return Response({'status': 'received'}, status=status.HTTP_200_OK)
         except ValidationError as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': validation_text(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             # Log error
             print(f"Webhook Error: {e}")
@@ -689,11 +732,7 @@ class PayTabsReturnView(APIView):
             return self._failed_redirect(reason='checkout_not_found')
 
         try:
-            verification = PaymentService.verify_payment(payment, {
-                **data,
-                'tran_ref': tran_ref,
-                '_verify_with_provider': True,
-            })
+            verification = PaymentService.verify_payment(payment, {'tran_ref': tran_ref})
         except ValidationError:
             return self._failed_redirect(
                 payment,
@@ -746,7 +785,7 @@ class PaymeReturnView(APIView):
                 data[key] = request.query_params.get(key)
         return data
 
-    def _redirect_failed(self, reason="payme_failed"):
+    def _redirect_failed(self, reason="payme_failed", payment_state="failed"):
         payment = getattr(self, "_current_payment", None)
         cancel_url = _payment_client_url(
             payment,
@@ -754,7 +793,7 @@ class PaymeReturnView(APIView):
             'https://officialcleverdiningcustomer.netlify.app/dashboard/orders/',
         ) if payment else 'https://officialcleverdiningcustomer.netlify.app/dashboard/orders/'
         return redirect(
-            _append_redirect_query(cancel_url, payment='failed', reason=reason)
+            _append_redirect_query(cancel_url, payment=payment_state, reason=reason)
         )
 
     def _redirect_success(self, txn):
@@ -785,29 +824,17 @@ class PaymeReturnView(APIView):
             return self._redirect_failed("checkout_not_found")
         self._current_payment = payment
 
-        status_value = str(data.get("status") or "").lower()
-        if status_value in {"paid", "success", "succeeded", "completed"}:
-            verification_payload = {
-                "transaction_id": transaction_id,
-                "status": "completed",
-                "amount": data.get("amount"),
-            }
-            PaymentService.verify_payment(payment, verification_payload)
+        try:
+            verification = PaymentService.verify_payment(payment, {"transaction_id": transaction_id})
+        except ValidationError:
+            return self._redirect_failed("verification_unavailable", payment_state="pending")
+
+        verified_status = str(verification.get("status") or "").lower()
+        if verified_status == "completed":
             return self._redirect_success(transaction_id)
-
-        # Fallback verification when status is missing or unknown in redirect payload.
-        if not status_value:
-            verification_result = PaymentService.verify_payment(
-                payment,
-                {"transaction_id": transaction_id},
-            )
-            if verification_result.get("status") == "completed":
-                return self._redirect_success(transaction_id)
-
-        payment.status = "failed"
-        payment.save(update_fields=["status", "updated_at"])
-        mark_payment_failed(payment)
-        return self._redirect_failed(status_value or "payme_failed")
+        if verified_status in {"failed", "declined", "cancelled", "canceled"}:
+            return self._redirect_failed()
+        return self._redirect_failed("payment_pending", payment_state="pending")
 
     def get(self, request):
         return self.post(request)

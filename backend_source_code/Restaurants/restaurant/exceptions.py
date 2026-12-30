@@ -4,6 +4,14 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+def validation_text(error):
+    """The words of a ValidationError, without Python's `[ErrorDetail(...)]` around them."""
+    detail = getattr(error, "detail", None) or getattr(error, "messages", None) or str(error)
+    while isinstance(detail, (dict, list, tuple)) and detail:
+        detail = next(iter(detail.values() if isinstance(detail, dict) else detail))
+    return str(detail)
+
+
 def custom_exception_handler(exc, context):
     """
     Custom exception handler to ensure all errors return JSON.
@@ -33,7 +41,7 @@ def custom_exception_handler(exc, context):
             # Ensure response data is always a dict
             try:
                 if not isinstance(response.data, dict):
-                    response.data = {"detail": str(response.data)}
+                    response.data = {"detail": validation_text(exc)}
             except:
                 response.data = {"detail": "An error occurred"}
         

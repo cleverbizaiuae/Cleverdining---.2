@@ -5,7 +5,7 @@ import axios from "@/lib/axios";
 import { getStaffLoginPath, MANAGER_DASHBOARD_PATHS } from "@/lib/auth";
 import { useRole } from "@/hooks/useRole";
 
-import { accessDenied, errorText, statusLabels, ticketPath, useOnline, waiterNoticeKey, type Station, type Ticket } from "./tableService";
+import { accessDenied, errorText, portalLabels, statusLabels, ticketPath, useOnline, waiterNoticeKey, type Station, type Ticket } from "./tableService";
 import { WaiterBell, WaiterReadyRail } from "./WaiterReady";
 type MenuItem = { id: number; name: string; category: string; price: string; stationId: Station; requiresMeasure: boolean; doubleUpgrade: string; available: boolean };
 type Table = { id: number; name: string; capacity: number; sessionId: string | null; tableVersion?: string | null; assignedToOtherWaiter: boolean };
@@ -261,7 +261,7 @@ export default function TableServiceWorkspace({ ordersOnly = false }: { ordersOn
 
   return <main className="min-h-full space-y-5 bg-slate-50 p-4 text-slate-900 sm:p-6">
     <header className="flex flex-wrap items-center justify-between gap-3">
-      <div><p className="text-sm text-slate-500">{data?.restaurant.name}</p><h1 className="text-2xl font-bold">{ordersOnly ? "Orders" : "Table Service Floor"}</h1></div>
+      <div><p className="text-sm text-slate-500">{data?.restaurant.name}</p><h1 className="text-2xl font-bold">{ordersOnly ? "Orders" : "Floor"}</h1><p className="text-xs text-slate-500">{portalLabels.ts}</p></div>
       <div className="flex flex-wrap items-center gap-2">
         {(waiterId || manager) && <nav aria-label="Table Service" className="flex gap-1">
           <NavLink to={`${workspace}/floor`} className={({ isActive }) => `${button} ${isActive ? "bg-blue-50 text-blue-700" : ""}`}>Floor</NavLink>

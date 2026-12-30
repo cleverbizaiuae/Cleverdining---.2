@@ -1,5 +1,5 @@
 import { lazy, Suspense, type ReactNode } from "react";
-import { Navigate, Route, Routes } from "react-router";
+import { Link, Navigate, Route, Routes } from "react-router";
 import { CASHIER_DASHBOARD_PATHS, getStaffLoginPath, MANAGER_DASHBOARD_BASES, MANAGER_DASHBOARD_PATHS, STAFF_LOGIN_PATHS } from "./lib/auth";
 
 // ─── Lightweight inline spinner (no external dependency) ────────────────
@@ -71,9 +71,6 @@ const ProtectedRestaurantRuntime = ({ roles }: { roles: string[] }) => (
 const ScreenLanding = lazy(() => import("./pages/authentication/screen_landing"));
 const ScreenAdminLogin = lazy(() => import("./pages/authentication/screen_admin_login"));
 const ScreenAdminRegister = lazy(() => import("./pages/authentication/screen_admin_register"));
-const ScreenEmailVerification = lazy(() => import("./pages/authentication/screen_email_verification"));
-const ScreenPassword = lazy(() => import("./pages/authentication/screen_password"));
-const ScreenOtpVerification = lazy(() => import("./pages/authentication/screen_otp_verification"));
 const ScreenForgotPassword = lazy(() => import("./pages/authentication/screen_forgot_password"));
 const ScreenResetPassword = lazy(() => import("./pages/authentication/screen_reset_password"));
 const ScreenPrivacy = lazy(() => import("./pages/authentication/screen_privacy"));
@@ -104,7 +101,6 @@ const ScreenRestaurantCrm = lazy(() => import("./pages/restaurant/screen_restaur
 // Chef pages
 const ScreenChefDashboard = lazy(() => import("./pages/chef/screen_chef_dashboard"));
 const ScreenChefOrderList = lazy(() => import("./pages/chef/screen_chef_order_list"));
-const ScreenChefChat = lazy(() => import("./pages/chef/screen_chef_chat"));
 
 // Staff pages (mostly reuse restaurant components)
 // const ScreenStaffDashboard = lazy(() => import("./pages/staff/screen_staff_dashboard"));
@@ -135,6 +131,14 @@ const ScreenAdminFaq = lazy(() => import("./pages/super-admin/screen_admin_faq")
 const MultiLocationLayout = lazy(() => import("./pages/multilocation/layout"));
 const ScreenMultiLocationReports = lazy(() => import("./pages/multilocation/screen_multilocation_reports"));
 const ScreenMultiLocationBranding = lazy(() => import("./pages/multilocation/screen_multilocation_branding"));
+
+const NotFound = () => (
+  <main className="grid min-h-screen place-content-center gap-3 p-6 text-center">
+    <h1 className="text-2xl font-semibold">Page not found</h1>
+    <p className="text-slate-500">This address does not exist. Check the link, or start again.</p>
+    <Link className="text-[#0055FE] underline" to="/">Go to the start page</Link>
+  </main>
+);
 
 function App() {
   return (
@@ -220,6 +224,9 @@ function App() {
           <ScreenForgotPassword />
         </Suspense>
       } />
+      {["verify-email", "verify-otp", "create-password"].map((path) => (
+        <Route key={path} path={path} element={<Navigate to="/forgot-password" replace />} />
+      ))}
       <Route path="reset-password" element={
         <Suspense fallback={<PageLoader />}>
           <ScreenResetPassword />
@@ -232,9 +239,6 @@ function App() {
           <AuthLayout />
         </Suspense>
       }>
-        <Route path="verify-email" element={<ScreenEmailVerification />} />
-        <Route path="create-password" element={<ScreenPassword />} />
-        <Route path="verify-otp" element={<ScreenOtpVerification />} />
         <Route path="privacy-policy" element={<ScreenPrivacy />} />
         <Route path="terms-condition" element={<ScreenTermsCondition />} />
       </Route>
@@ -255,7 +259,7 @@ function App() {
       }>
         <Route index={true} element={<ScreenChefDashboard />} />
         <Route path="orders" element={<ScreenChefOrderList />} />
-        <Route path="messages" element={<ScreenChefChat />} />
+        <Route path="messages" element={<ScreenRestaurantChat />} />
       </Route>
 
       {MANAGER_DASHBOARD_BASES.map((basePath) => (
@@ -326,6 +330,8 @@ function App() {
         {["locations","locations/:locationId","staff","activity","branding"].map(path=>
           <Route key={path} path={path} element={<Locations key={path} />}/>)}
       </Route>)}
+
+      <Route path="*" element={<NotFound />} />
     </Routes>
   );
 }

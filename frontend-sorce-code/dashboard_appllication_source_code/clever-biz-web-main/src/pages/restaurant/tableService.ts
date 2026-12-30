@@ -19,6 +19,8 @@ export type Ticket = {
   priority?: boolean;
   notes: string;
   allergies: string;
+  /** Allergies and dietary needs saved on the guest's customer profile. */
+  guestAllergies?: string;
   drinksTiming?: string;
   awaitingPayment?: boolean;
   guestCount?: number;
@@ -37,13 +39,15 @@ export type Ticket = {
     notes: string;
     allergies: string;
     allergy: boolean;
-    selectedOptions: { serve?: "single" | "double" };
+    selectedOptions: Record<string, string | undefined>;
   }[];
 };
 
 export const statusLabels: Record<TicketStatus, string> = {
   pending: "New", preparing: "Preparing", ready: "Ready", delivered: "Delivered", cancelled: "Cancelled",
 };
+/** What staff see for the ordering system they signed in to. */
+export const portalLabels = { qr: "QR ordering", ts: "Table Service" } as const;
 export const ticketPath = (id: string) => `/api/staff/orders/${id}`;
 export const waiterNoticeKey = (waiterId: number, restaurantId: number) => ["waiter-ticket-notifications", waiterId, restaurantId] as const;
 

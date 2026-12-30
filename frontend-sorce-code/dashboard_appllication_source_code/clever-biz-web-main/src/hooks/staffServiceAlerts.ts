@@ -109,9 +109,12 @@ export const buildStaffOrderAlerts = (
     const groupKey = String(order.device_id || order.device || tableName);
     const total = asFiniteMoney(order.total_price);
     const paid = asFiniteMoney(order.amount_paid || order.amountPaid);
-    const remaining = asFiniteMoney(
+    const balance = asFiniteMoney(
       order.remaining_amount ?? order.remainingAmount ?? Math.max(0, total - paid),
     );
+    // A guest who pays a share of the table owes that share, not this order's balance.
+    const remaining = asFiniteMoney(order.cash_due ?? balance);
+    const coversOtherOrders = remaining > balance;
     const orderId = Number(order.id);
     const existing = groupedCashAlerts.get(groupKey);
 
@@ -129,7 +132,7 @@ export const buildStaffOrderAlerts = (
       amount: Math.max(0, remaining),
       currency,
       total: Math.max(0, total),
-      alreadyPaid: Math.max(0, paid),
+      alreadyPaid: coversOtherOrders ? 0 : Math.max(0, paid),
       orderIds: Number.isInteger(orderId) && orderId > 0 ? [orderId] : [],
     });
   });
