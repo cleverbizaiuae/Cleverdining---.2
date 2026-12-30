@@ -16,7 +16,6 @@ logger = logging.getLogger("message.websocket")
 class JWTAuthMiddleware(BaseMiddleware):
     async def __call__(self, scope, receive, send):
         import sys
-        print(f"DEBUG: JWTAuthMiddleware called. Query: {scope.get('query_string')}", file=sys.stderr)
         logger.info(
             "WebSocket auth middleware invoked",
             extra={"event_type": "websocket_auth", "status": "success"},
@@ -56,7 +55,7 @@ class JWTAuthMiddleware(BaseMiddleware):
                 session = None
                 try:
                     # Allow lookup even if is_active=False to ensure Device ID is resolved for Chat
-                    session = await sync_to_async(GuestSession.objects.filter(session_token=token).first)()
+                    session = await sync_to_async(GuestSession.objects.select_related('device').filter(session_token=token).first)()
                 except Exception:
                     pass
 
@@ -68,7 +67,6 @@ class JWTAuthMiddleware(BaseMiddleware):
                 else:
                     # Fallback to User authentication
                     try:
-                        print(f"DEBUG: Attempting to authenticate with token: {token[:10]}...", file=sys.stderr)
                         access_token = AccessToken(token)
                         print(f"DEBUG: Token valid. User ID: {access_token['user_id']}", file=sys.stderr)
                         user = await sync_to_async(User.objects.get)(id=access_token["user_id"])

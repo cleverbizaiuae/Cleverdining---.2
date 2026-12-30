@@ -10,6 +10,11 @@ export type FoodItem = {
   category: string;
   category_id?: number | string | null;
   category_name?: string;
+  menu_section?: "menu" | "bar";
+  station_id?: "kitchen" | "bar";
+  is_alcoholic?: boolean;
+  double_upgrade_price?: string | number;
+  sold_out_today?: boolean;
   sub_category?: number | string | null;
   sub_category_id?: number | string | null;
   sub_category_name?: string;

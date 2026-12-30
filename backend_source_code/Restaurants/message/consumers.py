@@ -19,7 +19,33 @@ from datetime import timedelta
 
 logger = logging.getLogger(__name__)
 
-class ChatConsumer(AsyncWebsocketConsumer):
+
+def _works_at_restaurant(user, restaurant_id):
+    """Whether this signed-in user belongs to the restaurant's team, in any role."""
+    from accounts.permissions import IsSuperAdmin
+
+    if not user or not user.is_authenticated or not str(restaurant_id).isdecimal():
+        return False
+    if IsSuperAdmin.allows_user(user) or Restaurant.objects.filter(id=restaurant_id, owner=user).exists():
+        return True
+    return ChefStaff.objects.filter(user=user, restaurant_id=restaurant_id).exclude(action="hold").exists()
+
+
+class LiveUpdatesConsumer(AsyncWebsocketConsumer):
+    """Base for sockets that listen to a shared group."""
+
+    works_at_restaurant = staticmethod(database_sync_to_async(_works_at_restaurant))
+
+    async def dispatch(self, message):
+        # Channels closes the socket when a group event has no handler. One
+        # unexpected event must not cut off a restaurant's live updates.
+        if not hasattr(self, message["type"].replace(".", "_")):
+            logger.warning("%s ignored live event %s", type(self).__name__, message["type"])
+            return
+        await super().dispatch(message)
+
+
+class ChatConsumer(LiveUpdatesConsumer):
     async def connect(self):
         try:
             # SINGLE DELIVERY ROOM ARCHITECTURE
@@ -56,21 +82,23 @@ class ChatConsumer(AsyncWebsocketConsumer):
             
             # 3. Context Metadata (for message saving, NOT routing)
             if self.guest_session:
+                 if str(self.guest_session.device.restaurant_id) != self.restaurant_id:
+                    await self.close(code=4003)
+                    return
                  self.is_guest = True
                  self.device_id = str(self.guest_session.device_id)
                  self.session_id = str(self.guest_session.id)
                  print(f"DEBUG: Guest Joined Shared Room: {self.my_group}")
             elif self.user and self.user.is_authenticated:
+                 if not await self._user_can_access_restaurant(self.user.id, self.restaurant_id):
+                    await self.close(code=4003)
+                    return
                  self.is_guest = False
                  self.device_id = None
                  print(f"DEBUG: Staff Joined Shared Room: {self.my_group}")
             else:
-                 # Allow anonymous connection if we have restaurant_id? 
-                 # User says "Resolve restaurant_id first and only".
-                 # We'll allow it but mark as Guest/Unknown if missing auth
-                 self.is_guest = True # Assume guest if not staff
-                 self.device_id = None # Will resolve from payload if provided
-                 print(f"DEBUG: Unknown User Joined Shared Room: {self.my_group}")
+                 await self.close(code=4001)
+                 return
 
             # 4. Join The One True Room
             await self.channel_layer.group_add(self.my_group, self.channel_name)
@@ -97,25 +125,21 @@ class ChatConsumer(AsyncWebsocketConsumer):
             timestamp = str(timezone.now())
             
             if self.is_guest:
-                sender_name = f"Table {self.guest_session.device_id}" if hasattr(self, 'guest_session') and self.guest_session else "Guest"
+                sender_name = await self._get_table_label(self.guest_session.device_id)
                 is_from_device = True
                 device_id = self.device_id
                 guest_session_id = self.guest_session.id if hasattr(self, 'guest_session') and self.guest_session else None
                 
-                # Save (wrapped - don't let save failure block broadcast)
-                try:
-                    await self._save_message(
-                        sender=None, 
-                        receiver=None, 
-                        message=message, 
-                        device_id=device_id, 
-                        restaurant_id=self.restaurant_id, 
-                        is_from_device=True, 
-                        room_name=self.my_group, 
-                        guest_session=self.guest_session
-                    )
-                except Exception as save_err:
-                    logger.warning(f"Guest message save failed (will still broadcast): {save_err}")
+                await self._save_message(
+                    sender=None,
+                    receiver=None,
+                    message=message,
+                    device_id=device_id,
+                    restaurant_id=self.restaurant_id,
+                    is_from_device=True,
+                    room_name=self.my_group,
+                    guest_session=self.guest_session,
+                )
             else:
                 sender_name = self.user.username if self.user else "Staff"
                 is_from_device = False
@@ -133,24 +157,23 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 # Fallback: If no session but device_id provided, resolve session from device
                 if not target_guest_session and target_device_id:
                     target_guest_session = await self._get_active_session_for_device(target_device_id)
-                
-                guest_session_id = target_session_id
+
+                if not target_guest_session:
+                    raise ValueError("No active guest session exists for the selected table.")
+
+                guest_session_id = target_guest_session.id
                 device_id = target_device_id  # Use resolved or direct device_id
-                
-                # Save (wrapped - don't let save failure block broadcast)
-                try:
-                    await self._save_message(
-                        sender=self.user, 
-                        receiver=None, 
-                        message=message, 
-                        device_id=target_device_id,
-                        restaurant_id=self.restaurant_id, 
-                        is_from_device=False, 
-                        room_name=self.my_group, 
-                        guest_session=target_guest_session
-                    )
-                except Exception as save_err:
-                    logger.warning(f"Staff message save failed (will still broadcast): {save_err}")
+
+                await self._save_message(
+                    sender=self.user,
+                    receiver=None,
+                    message=message,
+                    device_id=target_device_id,
+                    restaurant_id=self.restaurant_id,
+                    is_from_device=False,
+                    room_name=self.my_group,
+                    guest_session=target_guest_session,
+                )
 
             # BROADCAST TO CHAT ROOM (for chat page)
             await self.channel_layer.group_send(
@@ -212,6 +235,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
         )
 
     async def session_closed(self, event):
+        if self.is_guest and str(event.get('guest_session_id') or event.get('session_id')) != self.session_id:
+            return
         # Forward the target metadata so shared restaurant-room clients can
         # ignore close events for other tables/sessions.
         await self.send(text_data=json.dumps({
@@ -225,6 +250,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
         }))
 
     async def order_cancelled(self, event):
+        if self.is_guest and not self._chat_event_matches_guest(event):
+            return
         await self.send(text_data=json.dumps({
             "type": "order_cancelled",
             "message": event.get("message", "Your order has been cancelled by the restaurant."),
@@ -234,76 +261,38 @@ class ChatConsumer(AsyncWebsocketConsumer):
         }))
 
     async def chat_cleared(self, event):
+        if self.is_guest and str(event.get('guest_session_id') or event.get('session_id')) != self.session_id:
+            return
         await self.send(text_data=json.dumps(event))
 
     @database_sync_to_async
     def _save_message(self, sender, receiver, message, device_id, restaurant_id, is_from_device,room_name, guest_session=None):
-        try:
-            device = Device.objects.get(id=device_id)
-        except Device.DoesNotExist:
-            logger.warning(f"Device with ID {device_id} does not exist.")
-            return None
+        device = Device.objects.get(id=device_id, restaurant_id=restaurant_id)
 
         # If sender is None (guest) or anonymous, use the device's user
         if sender is None or (hasattr(sender, 'is_anonymous') and sender.is_anonymous):
             sender = device.user
 
-        try:
-            restaurant = Restaurant.objects.get(id=restaurant_id)
-        except Restaurant.DoesNotExist:
-            logger.warning(f"Restaurant with ID {restaurant_id} does not exist.")
-            return None
+        restaurant = Restaurant.objects.get(id=restaurant_id)
 
-        # CRITICAL FIX: If guest_session is None (e.g. Staff reply, or fallback), try to find the ACTIVE session for this device
-        # This ensures messages are linked to the current conversation context so they appear in history fetches.
         if not guest_session:
             from device.models import GuestSession
-            try:
-                # 1. Try to find the most recent ACTIVE session
-                active_session = GuestSession.objects.filter(device=device, is_active=True).order_by('-created_at').first()
-                if active_session:
-                    guest_session = active_session
-                    print(f"DEBUG: Auto-linked message to Active GuestSession: {guest_session.id}")
-                else:
-                    # 2. Fallback: Find the LATEST session (even if inactive) to capture messages for closed/expired sessions
-                    # This handles cases where the session expired but the user is still viewing the chat.
-                    latest_session = GuestSession.objects.filter(device=device).order_by('-created_at').first()
-                    if latest_session:
-                        guest_session = latest_session
-                        print(f"DEBUG: Auto-linked message to Latest (Inactive?) GuestSession: {guest_session.id}")
-                    else:
-                        print(f"DEBUG: No GuestSession found for Device {device.id}. Message will be unlinked.")
-            except Exception as e:
-                print(f"Error resolving active session: {e}")
+            guest_session = GuestSession.objects.filter(device=device, is_active=True).order_by('-created_at').first()
+        if not guest_session or guest_session.device_id != device.id or not guest_session.is_active:
+            raise ValueError("Message target does not have an active session.")
 
-        try:
-            msg = ChatMessage.objects.create(
-                sender=sender,
-                receiver=receiver,
-                message=message,
-                device=device,
-                restaurant=restaurant,
-                is_from_device=is_from_device,
-                room_name=room_name,
-                new_message=True,
-                business_day=restaurant.business_days.filter(is_active=True).last(), # Link to active business day
-                guest_session=guest_session # Link to specific session
-            )
-        except Exception as e:
-            # Fallback: If creation fails (e.g. IntegrityError due to invalid guest_session), retry without session
-            print(f"WARNING: Failed to save message with session {getattr(guest_session, 'id', 'None')}. Retrying without session. Error: {e}")
-            msg = ChatMessage.objects.create(
-                sender=sender,
-                receiver=receiver,
-                message=message,
-                device=device,
-                restaurant=restaurant,
-                is_from_device=is_from_device,
-                room_name=room_name,
-                new_message=True,
-                business_day=restaurant.business_days.filter(is_active=True).last(), 
-                guest_session=None # Detach stale session
-            )
+        msg = ChatMessage.objects.create(
+            sender=sender,
+            receiver=receiver,
+            message=message,
+            device=device,
+            restaurant=restaurant,
+            is_from_device=is_from_device,
+            room_name=room_name,
+            new_message=True,
+            business_day=restaurant.business_days.filter(is_active=True).last(),
+            guest_session=guest_session,
+        )
         # Attach username explicitly while we are in sync context to prevent Async/LazyLoading errs
         msg.safe_sender_username = sender.username if sender else "Unknown"
         return msg
@@ -332,23 +321,43 @@ class ChatConsumer(AsyncWebsocketConsumer):
     def _get_guest_session_by_id(self, session_id):
         from device.models import GuestSession
         try:
-            return GuestSession.objects.get(id=session_id)
+            return GuestSession.objects.get(id=session_id, device__restaurant_id=self.restaurant_id, is_active=True)
         except Exception:
             return None
 
     @database_sync_to_async
     def _get_active_session_for_device(self, device_id):
-        """Resolve the active (or latest) guest session for a given device_id."""
+        """Resolve the active guest session for a table in this restaurant."""
         from device.models import GuestSession
         try:
             # Try active first
-            session = GuestSession.objects.filter(device_id=device_id, is_active=True).order_by('-created_at').first()
-            if session:
-                return session
-            # Fallback to latest inactive
-            return GuestSession.objects.filter(device_id=device_id).order_by('-created_at').first()
+            return GuestSession.objects.filter(
+                device_id=device_id,
+                device__restaurant_id=self.restaurant_id,
+                is_active=True,
+            ).order_by('-created_at').first()
         except Exception:
             return None
+
+    @database_sync_to_async
+    def _get_table_label(self, device_id):
+        device = Device.objects.get(id=device_id, restaurant_id=self.restaurant_id)
+        return str(device.table_name or device.table_number or f"Table {device.id}")
+
+    @database_sync_to_async
+    def _user_can_access_restaurant(self, user_id, restaurant_id):
+        user = User.objects.filter(id=user_id).first()
+        if not user:
+            return False
+        if getattr(user, "role", "") == "owner":
+            return Restaurant.objects.filter(id=restaurant_id, owner=user).exists()
+        if getattr(user, "role", "") in {"manager", "staff", "chef"}:
+            return (
+                ChefStaff.objects.filter(user=user, restaurant_id=restaurant_id)
+                .exclude(action="hold")
+                .exists()
+            )
+        return False
 
     # --- Item Event Handlers for Real-time Menu via Chat Socket ---
     async def item_created(self, event):
@@ -385,7 +394,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
 logger = logging.getLogger(__name__)
 
 
-class CallSignalConsumer(AsyncWebsocketConsumer):
+class CallSignalConsumer(LiveUpdatesConsumer):
     async def connect(self):
         self.device_id = self.scope['url_route']['kwargs']['device_id']
         self.user = self.scope['user']
@@ -393,7 +402,7 @@ class CallSignalConsumer(AsyncWebsocketConsumer):
         self.group_name = f"call_room_{self.device_id}_{self.user_info.get('restaurants_id')}"
 
 
-        if self.user and self.user.is_authenticated:
+        if await self._can_call_table():
             await self.channel_layer.group_add(self.group_name, self.channel_name)
             await self.accept()
             logger.debug(f"User {self.user.username} connected to {self.group_name}")
@@ -405,8 +414,13 @@ class CallSignalConsumer(AsyncWebsocketConsumer):
         await self.channel_layer.group_discard(self.group_name, self.channel_name)
         
         # End existing calls if user is present
-        if self.user:
+        if self.user and self.user.is_authenticated:
             await self.end_existing_calls(self.user.id)
+
+    @database_sync_to_async
+    def _can_call_table(self):
+        device = Device.objects.filter(pk=self.device_id).first() if self.device_id.isdecimal() else None
+        return bool(device and _works_at_restaurant(self.user, device.restaurant_id))
 
 
     async def receive(self, text_data=None, bytes_data=None):
@@ -566,7 +580,7 @@ class CallSignalConsumer(AsyncWebsocketConsumer):
 
 
 
-class OrderConsumer(AsyncWebsocketConsumer):
+class OrderConsumer(LiveUpdatesConsumer):
     async def connect(self):
         import sys
         # Retrieve device id from the URL
@@ -595,16 +609,13 @@ class OrderConsumer(AsyncWebsocketConsumer):
                 self.channel_name
             )
             
-            # Join the shared table group (authorized)
-            await self.channel_layer.group_add(
-                self.room_group_name,
-                self.channel_name
-            )
+            if not self.guest_session.is_private:
+                await self.channel_layer.group_add(self.room_group_name, self.channel_name)
             await self.accept()
             print(f"[ORDER-WS] ACCEPTED guest | device={self.device_id} | channel={self.channel_name[:20]}...", file=sys.stderr)
             
-        elif self.scope.get("user") and self.scope["user"].is_authenticated:
-             # Allow staff/admin to join table group
+        elif await self._staff_can_follow_table():
+             # Allow the restaurant's own team to join the table group
              await self.channel_layer.group_add(
                 self.room_group_name,
                 self.channel_name
@@ -631,6 +642,21 @@ class OrderConsumer(AsyncWebsocketConsumer):
                 self.channel_name
             )
 
+    @database_sync_to_async
+    def _staff_can_follow_table(self):
+        device = Device.objects.filter(pk=self.device_id).first()
+        return bool(device and _works_at_restaurant(self.scope.get("user"), device.restaurant_id))
+
+    async def session_closed(self, event):
+        await self.send(text_data=json.dumps(event))
+
+    async def payment_completed(self, event):
+        await self.send(text_data=json.dumps({
+            'type': 'payment_status_update',
+            'order_id': event.get('order_id'),
+            'payment_status': event.get('status', ''),
+        }))
+
     # Receive message from the group
     async def order_status_update(self, event):
         import sys
@@ -643,6 +669,8 @@ class OrderConsumer(AsyncWebsocketConsumer):
             'order_id': order_id,
             'status': status,
             'type': 'order_status_update',  # Explicit type for frontend routing
+            'device_id': event.get('device_id') or self.device_id,
+            'session_id': event.get('session_id'),
         }
         if 'session_ended' in event:
             response['session_ended'] = event['session_ended']
@@ -719,10 +747,29 @@ class OrderConsumer(AsyncWebsocketConsumer):
 
 
 
-class RestaurantConsumer(AsyncWebsocketConsumer):
+class RestaurantConsumer(LiveUpdatesConsumer):
+    # Menu changes are for everyone. Guests get nothing else about other tables.
+    PUBLIC_EVENTS = frozenset({
+        "item_created", "item_updated", "item_deleted",
+        "category_created", "category_updated", "category_deleted", "subcategory_created",
+    })
+    GUEST_EVENTS = frozenset({
+        "order_created", "order_updated", "order_paid", "order_status_update", "payment_status_update",
+        "session_closed", "chat_cleared",
+    })
+
     async def connect(self):
         self.restaurant_id = self.scope['url_route']['kwargs']['restaurant_id']
         self.room_group_name = f'restaurant_{self.restaurant_id}'
+        self.guest_session = self.scope.get('guest_session')
+
+        if self.guest_session:
+            allowed = await self._guest_is_at_restaurant()
+        else:
+            allowed = await self.works_at_restaurant(self.scope.get('user'), self.restaurant_id)
+        if not allowed:
+            await self.close(code=4003)
+            return
 
         try:
             await self.channel_layer.group_add(self.room_group_name, self.channel_name)
@@ -742,6 +789,36 @@ class RestaurantConsumer(AsyncWebsocketConsumer):
         except Exception:
             pass
 
+
+    @database_sync_to_async
+    def _guest_is_at_restaurant(self):
+        return str(self.guest_session.device.restaurant_id) == str(self.restaurant_id)
+
+    async def dispatch(self, message):
+        if self.scope.get("guest_session") and not message["type"].startswith("websocket."):
+            if message["type"] not in self.PUBLIC_EVENTS and not self._is_for_this_guest(message):
+                return
+        await super().dispatch(message)
+
+    def _is_for_this_guest(self, event):
+        if event["type"] not in self.GUEST_EVENTS:
+            return False
+        order = event.get("order") or {}
+        session_id = event.get("guest_session_id") or event.get("session_id") or order.get("guest_session_id")
+        return bool(session_id) and str(session_id) == str(self.guest_session.id)
+
+    async def payment_update(self, event):
+        # The dashboard listens for the specific event, such as "payment:created".
+        await self.send(text_data=json.dumps({
+            "type": event.get("event") or "payment:updated",
+            "payment": event.get("payment", {}),
+        }))
+
+    async def subcategory_created(self, event):
+        await self.send(text_data=json.dumps({
+            "type": "category_created",
+            "category": event["category"],
+        }))
 
     # Category created
     async def category_created(self, event):
@@ -935,14 +1012,13 @@ class RestaurantConsumer(AsyncWebsocketConsumer):
 
 
 
-class RestaurantCallConsumer(AsyncWebsocketConsumer):
+class RestaurantCallConsumer(LiveUpdatesConsumer):
     async def connect(self):
         self.user = self.scope["user"]
         self.restaurant_id = self.scope["url_route"]["kwargs"]["restaurant_id"]
 
-        if not self.user or (not self.user.is_authenticated and not self.user.is_anonymous):
-            print(f"DEBUG: Connection rejected. User: {self.user}, Authenticated: {self.user.is_authenticated if self.user else 'N/A'}")
-            await self.close()
+        if not await self.works_at_restaurant(self.user, self.restaurant_id):
+            await self.close(code=4003)
             return
 
         # Restaurant-wide group (all users)
@@ -950,11 +1026,8 @@ class RestaurantCallConsumer(AsyncWebsocketConsumer):
         await self.channel_layer.group_add(self.restaurant_group, self.channel_name)
 
         # User-specific group for private messages
-        if self.user and self.user.is_authenticated:
-            self.user_group = f"user_{self.user.id}"
-            await self.channel_layer.group_add(self.user_group, self.channel_name)
-            # End any stale calls for this user
-            await self.end_existing_calls(self.user.id)
+        self.user_group = f"user_{self.user.id}"
+        await self.channel_layer.group_add(self.user_group, self.channel_name)
 
         await self.accept()
 

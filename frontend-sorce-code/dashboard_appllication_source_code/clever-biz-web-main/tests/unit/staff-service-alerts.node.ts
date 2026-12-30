@@ -90,6 +90,25 @@ assert.deepEqual(staffOrderAlerts.cashAlerts, [
     orderIds: [307, 306],
   },
 ]);
+
+// Two guests split a 106.00 table: half plus tip is asked on the order with 25.00 left.
+const [shareAlert] = buildStaffOrderAlerts(
+  {
+    orders: [{
+      id: 6,
+      device: 13,
+      payment_status: "pending_cash",
+      total_price: "25.00",
+      amount_paid: "0.00",
+      remaining_amount: "25.00",
+      cash_due: "58.30",
+    }],
+  },
+  "AED",
+).cashAlerts;
+assert.equal(shareAlert.amount, 58.3);
+assert.equal(shareAlert.alreadyPaid, 0);
+
 assert.equal(staffOrderAlerts.readyOrderAlerts.length, 1);
 assert.equal(staffOrderAlerts.readyOrderAlerts[0]?.id, 305);
 

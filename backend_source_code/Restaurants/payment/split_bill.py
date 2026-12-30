@@ -11,7 +11,7 @@ from order.models import Order
 from .models import OrderBill, OrderBillItem, Payment, PaymentAllocation
 
 TWO_PLACES = Decimal("0.01")
-PAYMENT_EPSILON = Decimal("0.01")
+PAYMENT_EPSILON = Decimal("0.00")
 
 
 def _to_decimal(value: Any) -> Decimal:
@@ -429,10 +429,25 @@ def _refresh_evenly_counters(bill: OrderBill) -> None:
     bill.save(update_fields=["paid_shares_count", "unpaid_shares_count", "updated_at"])
 
 
+def add_payment_tip(payment: Payment) -> None:
+    """Put the tip that this payment collected onto its order."""
+    tip = _q(payment.tip_amount)
+    if tip <= Decimal("0"):
+        return
+    order = Order.objects.select_for_update().get(pk=payment.order_id)
+    order.tip_amount = _q(order.tip_amount) + tip
+    order.total_price = _q(order.total_price) + tip
+    order.save(update_fields=["tip_amount", "total_price", "updated_time"])
+
+
 @transaction.atomic
 def apply_successful_payment(payment: Payment) -> OrderBill | None:
     if not payment.bill_id:
         return None
+
+    if payment.tip_amount and payment.allocations.filter(participant_status="unpaid").exists():
+        add_payment_tip(payment)
+        ensure_bill_for_order(Order.objects.get(pk=payment.order_id), lock=True)
 
     bill = OrderBill.objects.select_for_update().get(id=payment.bill_id)
     allocations = list(PaymentAllocation.objects.select_for_update().filter(payment=payment).order_by("id"))

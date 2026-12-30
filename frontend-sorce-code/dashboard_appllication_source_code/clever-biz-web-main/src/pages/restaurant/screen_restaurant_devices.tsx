@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { getStaffLoginPath } from "@/lib/auth";
 import { useOwner } from "@/context/ownerContext";
 import { useEffect, useState, type FormEvent } from "react";
 import {
@@ -95,6 +96,7 @@ export const ScreenRestaurantDevices = () => {
     capacity: "4",
   });
 
+  const showQrLinks = !getStaffLoginPath().startsWith("/ts/") && allDevices.some((device) => Boolean(device.table_url));
   const tableLimit = Number(deviceStats?.table_limit || 0);
   const currentTableCount = Number(deviceStats?.total_devices || 0);
   const tableLimitReached = tableLimit > 0 && currentTableCount >= tableLimit;
@@ -125,11 +127,15 @@ export const ScreenRestaurantDevices = () => {
     fetchAllDevices(1, devicesSearchQuery);
   };
 
-  const copyToClipboard = (url: string, id: number) => {
-    navigator.clipboard.writeText(url);
-    setCopiedId(id);
-    toast.success("Link copied!");
-    setTimeout(() => setCopiedId(null), 2000);
+  const copyToClipboard = async (url: string, id: number) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedId(id);
+      toast.success("Link copied!");
+      setTimeout(() => setCopiedId((current) => current === id ? null : current), 2000);
+    } catch {
+      toast.error("Could not copy the table link.");
+    }
   };
 
   const openEditModal = (device: any) => {
@@ -357,7 +363,7 @@ export const ScreenRestaurantDevices = () => {
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0">
                     <p className="font-semibold text-slate-900 truncate">{device.name || device.table_name}</p>
-                    <p className="text-xs text-slate-500">{device.region ? `${device.region} area · ` : ""}Capacity {device.capacity || 4}</p>
+                    <p className="text-xs text-slate-500">{device.region ? `${device.region} area` : "No area assigned"} · Capacity {device.capacity || 4}</p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button onClick={() => openEditModal(device)} className="p-2 text-[#0055FE] hover:bg-blue-50 rounded-lg transition-colors" title="Edit">
@@ -369,21 +375,21 @@ export const ScreenRestaurantDevices = () => {
                   </div>
                 </div>
 
-                <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                {showQrLinks && device.table_url && <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
                   <div className="flex items-center gap-2 min-w-0">
                     <Link size={14} className="text-slate-400 shrink-0" />
                     <span className="text-xs text-slate-500 truncate">{device.table_url}</span>
                   </div>
-                </div>
+                </div>}
 
                 <div className="flex flex-wrap gap-2">
-                  <button
+                  {showQrLinks && device.table_url && <button
                     onClick={() => copyToClipboard(device.table_url, device.id)}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#0055FE] text-[#0055FE] text-xs font-bold hover:bg-[#0055FE]/5 transition-colors"
                   >
                     {copiedId === device.id ? <Check size={14} /> : <Copy size={14} />}
                     Copy Link
-                  </button>
+                  </button>}
                   {device.active_session_id && (
                     <button
                       onClick={() => handleCloseSessionClick(device.active_session_id)}
@@ -419,7 +425,7 @@ export const ScreenRestaurantDevices = () => {
                 <th className="px-6 py-4">Table Name</th>
                 <th className="px-6 py-4">Area</th>
                 <th className="px-6 py-4">Capacity</th>
-                <th className="px-6 py-4">URL</th>
+                {showQrLinks && <th className="px-6 py-4">URL</th>}
                 <th className="px-6 py-4 text-center">Action</th>
               </tr>
             </thead>
@@ -430,8 +436,8 @@ export const ScreenRestaurantDevices = () => {
                     <td className="px-6 py-4 font-medium text-slate-900">{device.name || device.table_name}</td>
                     <td className="px-6 py-4 text-slate-600 font-medium">{device.region || "—"}</td>
                     <td className="px-6 py-4 text-slate-600 font-medium">{device.capacity || 4}</td>
-                    <td className="px-6 py-4">
-                      <div className="flex items-center gap-4">
+                    {showQrLinks && <td className="px-6 py-4">
+                      {device.table_url && <div className="flex items-center gap-4">
                         <span className="text-xs text-slate-400 truncate max-w-[200px]">
                           {device.table_url}
                         </span>
@@ -442,8 +448,8 @@ export const ScreenRestaurantDevices = () => {
                           {copiedId === device.id ? <Check size={14} /> : <Copy size={14} />}
                           Copy Link
                         </button>
-                      </div>
-                    </td>
+                      </div>}
+                    </td>}
                     <td className="px-6 py-4 text-center">
                       <div className="flex items-center justify-center gap-2">
                         {device.active_session_id && (
@@ -467,7 +473,7 @@ export const ScreenRestaurantDevices = () => {
                 ))
               ) : devicesError ? (
                 <tr>
-                  <td colSpan={5} className="px-6 py-12 text-center">
+                  <td colSpan={showQrLinks ? 5 : 4} className="px-6 py-12 text-center">
                     <p className="text-sm font-medium text-red-600">{devicesError}</p>
                     <button
                       type="button"
@@ -480,7 +486,7 @@ export const ScreenRestaurantDevices = () => {
                 </tr>
               ) : (
                 <tr>
-                  <td colSpan={5} className="px-6 py-12 text-center text-slate-400">
+                  <td colSpan={showQrLinks ? 5 : 4} className="px-6 py-12 text-center text-slate-400">
                     No tables found
                   </td>
                 </tr>
@@ -576,13 +582,14 @@ export const ScreenRestaurantDevices = () => {
             />
             <p className="mt-1.5 text-xs text-slate-400">Used to hide reservation times that cannot seat the party.</p>
           </div>
-          {isEditModalOpen && (
+          {isEditModalOpen && showQrLinks && selectedDevice?.table_url && (
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Table Unique URL</label>
+              <label htmlFor="table-guest-link" className="block text-xs font-medium text-slate-700 mb-1">Table URL</label>
               <div className="flex gap-2">
                 <input
                   type="text"
-                  value={selectedDevice?.table_url || ""}
+                  id="table-guest-link"
+                  value={selectedDevice.table_url}
                   readOnly
                   className="flex-1 h-10 px-3 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-600 outline-none"
                 />

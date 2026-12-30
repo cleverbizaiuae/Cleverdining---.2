@@ -31,7 +31,7 @@ import { useStaff } from "@/context/staffContext";
 import { useRole } from "@/hooks/useRole";
 import CallerModal from "@/pages/model/CallerModal";
 import { FoodItem } from "@/types";
-import { getActiveRestaurantLocale, getActiveRestaurantTimezone } from "@/lib/utils";
+import { formatCurrencyAmount, getActiveRestaurantLocale, getActiveRestaurantTimezone } from "@/lib/utils";
 import { OptimizedImage } from "@/components/OptimizedImage";
 /* Logo Component */
 type LogoProps = {
@@ -904,9 +904,9 @@ export const TableFoodList: React.FC<TableFoodListProps> = ({ data, allowItemAct
                     />
                   </div>
                 </td>
-                <td className="px-5 py-3 text-slate-900 font-medium truncate">{item.name.substring(0, 30) + '...'}</td>
+                <td className="px-5 py-3 text-slate-900 font-medium truncate">{item.name}</td>
                 <td className="px-5 py-3 text-slate-500 text-center">{item.category}</td>
-                <td className="px-5 py-3 text-slate-900 font-medium text-center">${item.price}</td>
+                <td className="px-5 py-3 text-slate-900 font-medium text-center">{formatCurrencyAmount(item.price)}</td>
                 <td className="h-20 p-4 flex gap-x-4 items-center">
                   {canEditDelete ? (
                     <>

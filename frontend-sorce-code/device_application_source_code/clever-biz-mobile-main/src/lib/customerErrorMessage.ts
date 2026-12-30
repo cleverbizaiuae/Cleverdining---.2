@@ -61,7 +61,7 @@ const looksTechnical = (value: string) => {
   const text = value.trim();
   return (
     !text ||
-    /^[\[{]/.test(text) ||
+    /^[[{]/.test(text) ||
     /[\]}]$/.test(text) ||
     /<\/?(?:html|body|script)/i.test(text) ||
     /traceback|stack trace|request failed with status code|debug check/i.test(text) ||
@@ -102,7 +102,7 @@ const extractMessage = (value: unknown, fallback: string, depth = 0): string => 
     const text = value.trim();
     if (!text) return fallback;
 
-    if (/^[\[{]/.test(text)) {
+    if (/^[[{]/.test(text)) {
       try {
         return extractMessage(JSON.parse(text), fallback, depth + 1);
       } catch {

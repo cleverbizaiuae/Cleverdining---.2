@@ -9,6 +9,7 @@ import hashlib
 import requests
 
 from restaurant.models import Restaurant
+from restaurant.catalog import catalog_restaurants
 from accounts.models import ChefStaff
 
 
@@ -55,6 +56,9 @@ class RestaurantSettingsView(APIView):
             ),
             "reservation_slot_start": restaurant.reservation_slot_start.strftime('%H:%M'),
             "reservation_slot_end": restaurant.reservation_slot_end.strftime('%H:%M'),
+            "has_bar": restaurant.has_bar,
+            "ordering_mode": restaurant.ordering_mode,
+            "service_stations": restaurant.service_stations,
         }
     
     def get_restaurant(self, user):
@@ -66,7 +70,7 @@ class RestaurantSettingsView(APIView):
                 # Fallback: Check Restaurant model directly  
                 return Restaurant.objects.filter(owner=user).first()
             elif getattr(user, 'role', None) in ['manager', 'chef', 'staff']:
-                staff = ChefStaff.objects.filter(user=user, action='accepted').first()
+                staff = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if staff:
                     return staff.restaurant
         except Exception as e:
@@ -75,7 +79,7 @@ class RestaurantSettingsView(APIView):
     
     def get(self, request):
         try:
-            restaurant = self.get_restaurant(request.user)
+            restaurant = catalog_restaurants(request).first() if request.query_params.get("restaurant_id") else self.get_restaurant(request.user)
             if not restaurant:
                 return Response({
                     "id": None,

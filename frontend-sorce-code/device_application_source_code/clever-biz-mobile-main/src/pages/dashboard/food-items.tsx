@@ -47,7 +47,7 @@ export const FoodItems = ({ item, showFood }: Props) => {
           {/* Discount Badge */}
           {discount > 0 && (
             <div className="absolute top-0 right-0 bg-brand-accent text-brand-accent-text text-[10px] font-bold px-2 py-1 rounded-bl-lg z-10">
-              {discount}% OFF
+              {Number(discount)}% OFF
             </div>
           )}
 

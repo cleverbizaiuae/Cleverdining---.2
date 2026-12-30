@@ -37,7 +37,7 @@ const seedCreds: SeedCreds = {
     password:
       process.env.E2E_SUPERADMIN_PASSWORD ||
       process.env.E2E_ADMIN_PASSWORD ||
-      "password123",
+      "",
   },
   owner: {
     email: process.env.E2E_OWNER_EMAIL || "test.owner@example.com",

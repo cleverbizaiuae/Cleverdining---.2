@@ -1,3 +1,4 @@
+from device.models import GuestSession
 from .models import PaymentGateway, Payment, PaymentProviderEvent, StripeDetails
 from .adapters import (
     StripeAdapter,
@@ -11,7 +12,7 @@ from .adapters import (
     SquareAdapter,
 )
 from rest_framework.exceptions import ValidationError
-from decimal import Decimal
+from decimal import Decimal, ROUND_UP
 import json
 from django.db import transaction
 from django.db import IntegrityError
@@ -19,9 +20,10 @@ from django.utils import timezone
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from order.serializers import OrderDetailSerializer
-from django.db.models import Q, Sum
+from django.db.models import Q
 from restaurant.region_config import get_region_config
 from .split_bill import (
+    add_payment_tip,
     apply_successful_payment,
     ensure_bill_for_order,
     mark_payment_failed,
@@ -94,61 +96,89 @@ def _mark_order_payment_progress(order, paid_amount):
     order.save(update_fields=['amount_paid', 'payment_status', 'status', 'updated_time'])
 
 
-def settle_bulk_split_payment(payment):
-    """Apply one completed session-level split payment without closing early."""
+TABLE_BILL_STATUSES = [
+    'awaiting_payment', 'pending', 'preparing', 'served', 'delivered', 'completed', 'awaiting_cash',
+]
+
+
+def table_bill_orders(session, restaurant):
+    """Every order on the bill of the party that is sitting in this session."""
     from order.models import Order
 
-    anchor = payment.order
-    session = anchor.guest_session
-    eligible_statuses = ['pending', 'preparing', 'served', 'delivered', 'completed', 'awaiting_cash']
-    session_scope = Q(guest_session=session)
-    if session and session.created_at:
-        session_scope |= Q(device=anchor.device, created_time__gte=session.created_at)
-    orders = Order.objects.filter(
-        session_scope,
-        restaurant=anchor.restaurant,
-        status__in=eligible_statuses,
+    scope = Q(guest_session=session)
+    if not session.is_private and session.created_at:
+        # Guests who share a table share its bill, but not the previous party's.
+        scope |= Q(
+            device=session.device,
+            created_time__gte=session.created_at,
+            guest_session__is_private=False,
+        )
+    return Order.objects.filter(
+        scope, restaurant=restaurant, status__in=TABLE_BILL_STATUSES,
     ).distinct()
-    orders_list = list(orders.order_by("created_time", "id"))
-    total_amount = sum((_to_decimal(order.total_price) for order in orders_list), Decimal("0"))
-    split_paid_amount = Payment.objects.filter(
-        order__in=orders,
-        created_by__startswith='guest_bulk_evenly',
-        status='completed',
-    ).aggregate(total=Sum('amount')).get('total') or Decimal("0")
-    separately_paid_amount = sum(
-        (_to_decimal(order.total_price) for order in orders_list if order.payment_status == 'paid'),
-        Decimal("0"),
+
+
+def even_share(orders, split_count):
+    """One guest's share when the table splits its bill equally.
+
+    The share comes from the whole bill, so it stays the same after other guests
+    have paid. It is rounded up so that the last guest clears the balance.
+    """
+    outstanding = sum((_remaining_for_order(order) for order in orders), Decimal("0.00"))
+    bill = sum((_q_money(order.total_price) - _q_money(order.tip_amount) for order in orders), Decimal("0.00"))
+    share = (bill / Decimal(split_count)).quantize(Decimal("0.01"), rounding=ROUND_UP)
+    return min(share, outstanding)
+
+
+def settle_bulk_split_payment(payment, *, already_applied=False):
+    """Apply one completed session-level split payment without closing early.
+
+    The payment is shared across the unpaid orders in proportion to what each
+    still owes, so food ordered with payment first is released together, when
+    the whole table has paid.
+    """
+    anchor = payment.order
+    if not already_applied:
+        add_payment_tip(payment)
+        anchor.refresh_from_db()
+
+    orders = table_bill_orders(anchor.guest_session, anchor.restaurant) if anchor.guest_session else (
+        type(anchor).objects.filter(pk=anchor.pk)
     )
-    completed_amount = min(total_amount, _to_decimal(split_paid_amount) + separately_paid_amount)
-    remaining_amount = max(total_amount - _to_decimal(completed_amount), Decimal("0"))
-    fully_paid = remaining_amount <= PAYMENT_EPSILON
-    if fully_paid:
-        completed_amount = total_amount
-        remaining_amount = Decimal("0.00")
+    orders_list = list(orders.order_by("created_time", "id"))
 
-    paid_ratio = (completed_amount / total_amount) if total_amount > Decimal("0") else Decimal("1")
-    for order in orders_list:
-        order_total = _q_money(order.total_price)
-        if fully_paid or order.payment_status == 'paid':
-            order.amount_paid = order_total
-            order.payment_status = 'paid'
-            if order.status == 'awaiting_payment':
-                order.status = 'pending'
-            elif order.status == 'awaiting_cash':
-                order.status = 'served'
-        else:
-            order.amount_paid = min(order_total, _q_money(order_total * paid_ratio))
-            order.payment_status = 'partially_paid' if order.amount_paid > PAYMENT_EPSILON else 'unpaid'
-            if order.status == 'awaiting_cash':
-                order.status = 'served'
-        order.save(update_fields=['amount_paid', 'payment_status', 'status', 'updated_time'])
+    if not already_applied:
+        amount_left = _q_money(payment.amount)
+        tip = _q_money(payment.tip_amount)
+        # The tip was added to the anchor order, so its money goes there too.
+        owed = {
+            order.pk: _remaining_for_order(order) - (tip if order.pk == anchor.pk else Decimal("0.00"))
+            for order in orders_list
+        }
+        total_owed = sum(owed.values(), Decimal("0.00"))
+        bill_money = min(amount_left - tip, total_owed)
+        clears_bill = total_owed - bill_money <= PAYMENT_EPSILON
+        money_left = bill_money
+        unpaid = [order for order in orders_list if owed[order.pk] > 0 or (tip and order.pk == anchor.pk)]
+        for position, order in enumerate(unpaid):
+            if clears_bill:
+                applied = owed[order.pk]
+            elif position == len(unpaid) - 1:
+                applied = min(money_left, owed[order.pk])
+            else:
+                applied = min(money_left, _q_money(bill_money * owed[order.pk] / total_owed))
+            money_left -= applied
+            if order.pk == anchor.pk:
+                applied += tip
+            _mark_order_payment_progress(order, _q_money(order.amount_paid) + applied)
 
+    total_amount = sum((_q_money(order.total_price) for order in orders_list), Decimal("0.00"))
+    remaining_amount = sum((_remaining_for_order(order) for order in orders_list), Decimal("0.00"))
     return {
         'total_amount': total_amount,
-        'paid_amount': min(_to_decimal(completed_amount), total_amount),
+        'paid_amount': total_amount - remaining_amount,
         'remaining_amount': remaining_amount,
-        'fully_paid': fully_paid,
+        'fully_paid': remaining_amount <= PAYMENT_EPSILON,
         'orders': orders,
     }
 
@@ -194,12 +224,25 @@ class PaymentService:
         return str(region_default).lower()
 
     @staticmethod
+    def paid_food_still_coming(session):
+        """Guests who pay first are still waiting for food when the bill is paid."""
+        from order.models import Order
+        from restaurant.models import BrandConfig
+
+        restaurant_id = session.device.restaurant_id
+        return BrandConfig.objects.filter(
+            restaurant_id=restaurant_id, pay_before_order=True,
+        ).exists() and Order.objects.filter(
+            guest_session=session, status__in=['awaiting_payment', 'pending', 'preparing', 'served', 'awaiting_cash'],
+        ).exists()
+
+    @staticmethod
     def _close_session_and_clear_chat_if_settled(order):
         """
         End table session and clear table chat only when no unpaid orders remain.
         """
         session = getattr(order, "guest_session", None)
-        if not session:
+        if not session or PaymentService.paid_food_still_coming(session):
             return
 
         from order.models import Cart, Order
@@ -216,8 +259,15 @@ class PaymentService:
             session.is_active = False
             session.save(update_fields=['is_active'])
 
+        from customer.compat_views import resolve_visit_requests
+        resolve_visit_requests(session)
         Cart.objects.filter(guest_session=session).delete()
-        ChatMessage.objects.filter(device=order.device).delete()
+        messages = ChatMessage.objects.filter(device=order.device)
+        if session.is_private:
+            messages = messages.filter(guest_session=session)
+        else:
+            messages = messages.exclude(guest_session__is_private=True)
+        messages.delete()
 
         try:
             async_to_sync(channel_layer.group_send)(
@@ -294,28 +344,34 @@ class PaymentService:
                 f"Provider '{resolved_provider}' is not enabled for region {getattr(restaurant, 'region', 'UAE')}"
             )
 
+        def first_configured(queryset):
+            for candidate in queryset.order_by('-is_active', '-updated_at'):
+                if candidate.has_credentials():
+                    return candidate
+            return None
+
         gateway = None
         if resolved_provider:
-            gateway = PaymentGateway.objects.filter(
+            gateway = first_configured(PaymentGateway.objects.filter(
                 restaurant=restaurant,
                 provider=resolved_provider,
                 is_active=True,
                 is_enabled=True,
-            ).first()
+            ))
             if not gateway and not explicit_requested:
-                gateway = PaymentGateway.objects.filter(
+                gateway = first_configured(PaymentGateway.objects.filter(
                     restaurant=restaurant,
                     provider__in=list(allowed),
                     is_active=True,
                     is_enabled=True,
-                ).first()
+                ))
         else:
-            gateway = PaymentGateway.objects.filter(
+            gateway = first_configured(PaymentGateway.objects.filter(
                 restaurant=restaurant,
                 provider__in=list(allowed),
                 is_active=True,
                 is_enabled=True,
-            ).first()
+            ))
 
         # Generic "card" checkout should use any active configured provider,
         # rather than getting stuck on an empty default gateway record.
@@ -332,6 +388,15 @@ class PaymentService:
             )
             if configured_gateway:
                 gateway = configured_gateway
+            elif not gateway and candidates:
+                # The selected gateway has no credentials, so use another one that
+                # is connected. With no gateway selected, online payment is off.
+                gateway = first_configured(PaymentGateway.objects.filter(
+                    restaurant=restaurant,
+                    provider__in=list(allowed),
+                    is_enabled=True,
+                    connection_status="connected",
+                ))
 
         # Legacy fallback for StripeDetails-backed setups.
         if not gateway and (not resolved_provider or resolved_provider == 'stripe'):
@@ -349,7 +414,7 @@ class PaymentService:
 
         if not gateway:
             raise ValidationError(
-                f"No active payment gateway found for provider: {resolved_provider or 'any'}"
+                "Online payments are not configured for this restaurant. Please choose cash or ask staff for help."
             )
 
         if not gateway.has_credentials():
@@ -364,7 +429,7 @@ class PaymentService:
         return adapter_class(gateway)
 
     @staticmethod
-    def create_payment(order, success_url, cancel_url, provider=None, amount=None, metadata=None, created_by=None, split_data=None):
+    def create_payment(order, success_url, cancel_url, provider=None, amount=None, metadata=None, created_by=None, split_data=None, tip_amount=0):
         ensure_payment_schema()
         resolved_provider = PaymentService._resolve_provider(order.restaurant, provider=provider)
         if resolved_provider == "cash":
@@ -422,6 +487,16 @@ class PaymentService:
         else:
             final_amount = _to_decimal(amount) if amount is not None else _to_decimal(order.total_price)
 
+        tip_amount = _q_money(tip_amount)
+        if tip_amount > 0:
+            final_amount = _q_money(final_amount) + tip_amount
+            if split_context:
+                split_context["plan"].append({
+                    "allocation_type": "fee",
+                    "allocated_amount": tip_amount,
+                    "participant_id": payer_id_or_name,
+                })
+
         request_metadata = dict(metadata or {})
         if bill:
             request_metadata.update(
@@ -448,6 +523,7 @@ class PaymentService:
             provider=result.get('provider', 'unknown'),
             transaction_id=result.get('transaction_id'),
             amount=final_amount, # Use the actual transaction amount
+            tip_amount=tip_amount,
             split_type=split_type,
             payer_id_or_name=payer_id_or_name,
             status=result.get('status', 'pending'),
@@ -565,6 +641,10 @@ class PaymentService:
         with transaction.atomic():
             payment = _payment_settlement_queryset().get(pk=payment.pk)
             was_completed = payment.status == 'completed'
+            held_orders = set(
+                table_bill_orders(payment.order.guest_session, payment.restaurant)
+                .filter(status='awaiting_payment').values_list('pk', flat=True)
+            ) if payment.order.guest_session else set()
 
             if not was_completed:
                 PaymentService._gateway_confirmed_amount(payment, verification_result)
@@ -573,7 +653,7 @@ class PaymentService:
                 payment.save(update_fields=["status", "raw_response", "updated_at"])
 
             if payment.created_by and payment.created_by.startswith('guest_bulk_evenly'):
-                settlement = settle_bulk_split_payment(payment)
+                settlement = settle_bulk_split_payment(payment, already_applied=was_completed)
                 payload = {
                     'status': 'completed',
                     'transaction_id': payment.transaction_id,
@@ -602,14 +682,14 @@ class PaymentService:
                 affected_orders = [payment.order]
 
             else:
-                from order.models import Order
+                if not was_completed:
+                    add_payment_tip(payment)
+                    payment.order.refresh_from_db()
                 main_order = payment.order
                 orders_to_update = [main_order]
                 if payment.created_by == 'guest_bulk' and main_order.guest_session:
-                    bulk_orders = Order.objects.filter(
-                        Q(guest_session=main_order.guest_session) | Q(device=main_order.device),
-                        restaurant=main_order.restaurant,
-                        status__in=['awaiting_payment', 'pending', 'preparing', 'served', 'delivered', 'completed', 'awaiting_cash'],
+                    bulk_orders = table_bill_orders(
+                        main_order.guest_session, main_order.restaurant,
                     ).exclude(id=main_order.id).exclude(payment_status='paid').order_by('created_time', 'id')
                     orders_to_update.extend(list(bulk_orders))
 
@@ -629,7 +709,11 @@ class PaymentService:
             try:
                 PaymentService._emit_order_update(
                     order,
-                    event_type='order_created' if payment.created_by == 'pre_order' else 'order_paid',
+                    # Food that waited for this payment is new to the kitchen.
+                    event_type='order_created' if (
+                        payment.created_by == 'pre_order'
+                        or (order.pk in held_orders and order.status != 'awaiting_payment')
+                    ) else 'order_paid',
                 )
             except Exception as e:
                 print(f"Failed to send order payment notification: {e}")
@@ -647,6 +731,9 @@ class PaymentService:
         ):
             PaymentService._close_session_and_clear_chat_if_settled(payment.order)
 
+        session = payment.order.guest_session
+        # The guest app keeps showing the orders while the visit goes on.
+        payload['visit_open'] = bool(session and GuestSession.objects.filter(pk=session.pk, is_active=True).exists())
         return payload
 
     @staticmethod
@@ -678,7 +765,13 @@ class PaymentService:
         else:
             raise ValidationError("Gateway configuration not found")
 
-        verification_result = adapter.verify_payment(data)
+        # Look up this payment's own provider reference. The caller's data must
+        # not choose the reference, the status or the amount.
+        reference = payment.transaction_id or payment.stripe_payment_intent_id
+        verification_result = adapter.verify_payment({
+            'transaction_id': reference,
+            'session_id': reference,
+        })
         
         if verification_result.get('status') == 'completed':
             return PaymentService._finalize_completed_payment(payment, verification_result)
@@ -818,7 +911,11 @@ class PaymentService:
     def _apply_webhook_result(provider, restaurant_id, result):
         if result and result.get('status') == 'completed':
             transaction_id = result.get('transaction_id')
-            payment = Payment.objects.filter(transaction_id=transaction_id).first()
+            payment = Payment.objects.filter(
+                transaction_id=transaction_id,
+                restaurant_id=restaurant_id,
+                provider=provider,
+            ).first()
             if not payment:
                 meta = result.get('meta') or {}
                 bill_id = meta.get('bill_id')
@@ -836,12 +933,18 @@ class PaymentService:
                 if not payment and guest_session_id:
                     payment = candidates.filter(
                         created_by__contains=f":{guest_session_id}:"
-                    ).first() or candidates.filter(created_by='guest_bulk').first()
+                    ).first() or candidates.filter(
+                        created_by='guest_bulk', order__guest_session_id=guest_session_id,
+                    ).first()
             if payment:
                 PaymentService._finalize_completed_payment(payment, result, already_verified=True)
         elif result and str(result.get('status') or '').lower() in {'failed', 'declined', 'cancelled', 'canceled'}:
             transaction_id = result.get('transaction_id')
-            payment = Payment.objects.filter(transaction_id=transaction_id).first() if transaction_id else None
+            payment = Payment.objects.filter(
+                transaction_id=transaction_id,
+                restaurant_id=restaurant_id,
+                provider=provider,
+            ).first() if transaction_id else None
             if payment:
                 payment.status = "failed"
                 payment.raw_response = _json_safe(result)
@@ -875,7 +978,12 @@ class PaymentService:
                     "replay_detected": True,
                     "event_id": event.id,
                 }
-            PaymentService._apply_webhook_result(provider, gateway.restaurant_id, result)
+            try:
+                PaymentService._apply_webhook_result(provider, gateway.restaurant_id, result)
+            except Exception:
+                # Forget the event so the provider's retry is not taken for a replay.
+                event.delete()
+                raise
             event.status = "processed" if str(result.get("status") or "").lower() in {"completed", "failed", "declined", "cancelled", "canceled"} else "ignored"
             event.processed_at = timezone.now()
             event.save(update_fields=["status", "processed_at"])

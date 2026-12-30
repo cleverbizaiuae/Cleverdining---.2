@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import axiosInstance from "@/lib/axios";
+import { MANAGER_DASHBOARD_BASES } from "@/lib/auth";
 import { cachedGet, invalidateApiCache } from "@/lib/requestCache";
 import {
   createContext,
@@ -8,12 +9,16 @@ import {
   ReactNode,
   useCallback,
   useEffect,
+  useRef,
 } from "react";
 import { useLocation } from "react-router";
 import toast from "react-hot-toast";
 import { Member, FoodItem } from "@/types";
 import { WebSocketContext } from "@/hooks/WebSocketProvider";
 import { useRole } from "@/hooks/useRole";
+import { useRestaurantContext } from "@/lib/useRestaurantContext";
+
+export type MenuSection = "menu" | "bar";
 
 // Define the type of each category (adjust fields based on actual API)
 // Define the type of each category (adjust fields based on actual API)
@@ -23,6 +28,7 @@ export interface Category {
   image?: string; // Mapped from imageUrl in spec if needed, or stick to backend naming
   parent_category?: number | null;
   display_order?: number;
+  menu_section?: MenuSection;
 }
 
 export interface SubCategory {
@@ -37,6 +43,8 @@ export interface SubCategory {
 interface DeviceItem {
   id: number;
   table_name: string;
+  table_url?: string | null;
+  capacity?: number;
   restaurant: number;
   action: string;
   restaurant_name: string;
@@ -221,6 +229,10 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
   const [reservationsCount, setReservationsCount] = useState(0);
   const [reservationsCurrentPage, setReservationsCurrentPage] = useState(1);
   const [reservationsSearchQuery, setReservationsSearchQuery] = useState("");
+  const reservationQueryRef = useRef<{ page: number; search: string; date?: string }>({
+    page: 1,
+    search: "",
+  });
   const [reservationStatusReport, setReservationStatusReport] =
     useState<ReservationStatusReport | null>(null);
   const [allDevices, setAllDevices] = useState<DeviceItem[]>([]);
@@ -234,10 +246,10 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
   const [membersSearchQuery, setMembersSearchQuery] = useState("");
   const { response } = useContext(WebSocketContext);
   const location = useLocation();
+  const { restaurantId } = useRestaurantContext();
   const currentPath = location.pathname;
   const isDashboardIndexPath =
-    currentPath === "/restaurant" ||
-    currentPath === "/manageradmindashboard" ||
+    MANAGER_DASHBOARD_BASES.includes(currentPath) ||
     currentPath === "/staff" ||
     currentPath === "/chef";
   const isOrdersPath =
@@ -287,30 +299,33 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
     try {
       // Assuming generic endpoint pattern or specific one
       const endpoint = (userRole === "owner" || userRole === "manager" || userRole === "staff") ? "/owners/categories/" : "/api/chef/categories/";
-      const res = await cachedGet(endpoint, {}, { ttlMs: REFERENCE_CACHE_TTL_MS });
+      const res = await cachedGet(endpoint, { params: { restaurant_id: restaurantId } }, { ttlMs: REFERENCE_CACHE_TTL_MS });
       setCategories(res.data);
     } catch (err: any) {
       console.error("Failed to load categories.", err);
       // toast.error(`Failed to load categories: ${err.response?.status || 'Error'}`);
     }
-  }, [userRole, isLoading]);
+  }, [userRole, isLoading, restaurantId]);
 
   const fetchSubCategories = useCallback(async () => {
     if (isLoading || !userRole) return;
     try {
       const endpoint = (userRole === "owner" || userRole === "manager" || userRole === "staff") ? "/owners/sub-categories/" : "/api/chef/sub-categories/";
-      const res = await cachedGet(endpoint, {}, { ttlMs: REFERENCE_CACHE_TTL_MS });
+      const res = await cachedGet(endpoint, { params: { restaurant_id: restaurantId } }, { ttlMs: REFERENCE_CACHE_TTL_MS });
       setSubCategories(res.data);
     } catch (err) {
       console.error("Failed to load sub-categories.");
     }
-  }, [userRole, isLoading]);
+  }, [userRole, isLoading, restaurantId]);
 
   // CATEGORY CRUD
   const createCategory = useCallback(async (formData: FormData) => {
     try {
       const endpoint = (userRole === "owner" || userRole === "manager") ? "/owners/categories/" : "/api/staff/categories/";
-      await axiosInstance.post(endpoint, formData, { headers: { "Content-Type": "multipart/form-data" } });
+      await axiosInstance.post(endpoint, formData, {
+        params: { restaurant_id: restaurantId },
+        headers: { "Content-Type": "multipart/form-data" },
+      });
       invalidateApiCache("categories");
       toast.success("Category created successfully");
       fetchCategories();
@@ -319,7 +334,7 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
       toast.error("Failed to create category");
       throw err;
     }
-  }, [userRole, fetchCategories]);
+  }, [userRole, restaurantId, fetchCategories]);
 
   const updateCategory = useCallback(async (id: number, formData: FormData) => {
     try {
@@ -354,7 +369,10 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
   const createSubCategory = useCallback(async (formData: FormData) => {
     try {
       const endpoint = (userRole === "owner" || userRole === "manager") ? "/owners/sub-categories/" : "/api/staff/sub-categories/";
-      const response = await axiosInstance.post(endpoint, formData, { headers: { "Content-Type": "multipart/form-data" } });
+      const response = await axiosInstance.post(endpoint, formData, {
+        params: { restaurant_id: restaurantId },
+        headers: { "Content-Type": "multipart/form-data" },
+      });
       invalidateApiCache("categories");
       toast.success("Sub-Category created successfully");
       const createdSubCategory = response?.data;
@@ -370,7 +388,7 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
       toast.error("Failed to create sub-category");
       throw err;
     }
-  }, [userRole, fetchSubCategories, fetchCategories]);
+  }, [userRole, restaurantId, fetchSubCategories, fetchCategories]);
 
   const updateSubCategory = useCallback(async (id: number, formData: FormData) => {
     try {
@@ -454,26 +472,16 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
       }
 
       try {
-        let endpoint;
-        if (userRole === "owner" || (userRole as string) === "manager") {
-          endpoint = `/owners/items/?page=${page}&search=${search || ""}`;
-        } else if (userRole === "staff") {
-          endpoint = `/owners/items/?page=${page}&search=${search || ""}`;
-        } else if (userRole === "chef") {
-          endpoint = `/api/chef/items/?page=${page}&search=${search || ""}`;
-        } else {
-          throw new Error("Invalid user role");
-        }
-
-        if (pageSize) {
-          endpoint += `&page_size=${pageSize}`;
-        }
-
-        const response = await cachedGet(endpoint, {}, { ttlMs: LIST_CACHE_TTL_MS });
+        if (!["owner", "manager", "staff", "chef"].includes(userRole)) return;
+        const endpoint = userRole === "chef" ? "/api/chef/items/" : "/owners/items/";
+        const dashboardPageSize = isDashboardIndexPath && (userRole === "owner" || userRole === "manager") ? 1000 : undefined;
+        const response = await cachedGet(endpoint, {
+          params: { page, search, page_size: pageSize ?? dashboardPageSize, restaurant_id: restaurantId },
+        }, { ttlMs: LIST_CACHE_TTL_MS });
         const { results, count } = response.data;
         const formattedItems = results.map((item: any) => ({
           id: item.id,
-          image1: item.image1 ?? "https://source.unsplash.com/80x80/?food",
+          image1: item.image1 ?? "",
           image: item.image1 ?? "https://source.unsplash.com/80x80/?food",
           item_name: item.item_name,
           name: item.item_name,
@@ -481,6 +489,11 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
           category: item.category_name, // Display Name
           category_id: item.category,   // ID for editing
           category_name: item.category_name, // Explicit Name
+          menu_section: item.menu_section === "bar" ? "bar" as const : "menu" as const,
+          station_id: item.station_id === "bar" ? "bar" as const : "kitchen" as const,
+          is_alcoholic: Boolean(item.is_alcoholic),
+          double_upgrade_price: item.double_upgrade_price,
+          sold_out_today: Boolean(item.sold_out_today),
           sub_category: item.sub_category ?? null,
           sub_category_id: item.sub_category ?? null,
           sub_category_name: item.sub_category_name ?? "",
@@ -499,7 +512,7 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
         // toast.error("Failed to load food items.");
       }
     },
-    [currentPage, userRole, isLoading]
+    [currentPage, userRole, isLoading, isDashboardIndexPath, restaurantId]
   );
 
   const fetchOrders = useCallback(async (page?: number, search?: string) => {
@@ -582,6 +595,7 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
       search?: string,
       date?: string
     ) => {
+      reservationQueryRef.current = { page, search: search || "", date };
       // Don't fetch if still loading or if userRole is null
       if (isLoading || !userRole) {
         return;
@@ -646,7 +660,8 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
   );
   useEffect(() => {
     if (response.type === "reservation_created" && currentPath.includes("/reservations")) {
-      fetchReservations();
+      const query = reservationQueryRef.current;
+      fetchReservations(query.page, query.search, query.date);
       // } else if (
       //   response.type === "order_created" ||
       //   response.type === "order_updated" ||
@@ -1181,7 +1196,8 @@ export const OwnerProvider: React.FC<{ children: ReactNode }> = ({
     ) {
       if (!currentPath.includes("/reservations")) return;
       // fetchAllDevices(devicesCurrentPage, devicesSearchQuery);
-      fetchReservations(reservationsCurrentPage, reservationsSearchQuery);
+      const query = reservationQueryRef.current;
+      fetchReservations(query.page, query.search, query.date);
     } else if (
       response.type === "device_updated" ||
       response.type === "device_deleted"

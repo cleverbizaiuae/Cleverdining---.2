@@ -1,4 +1,6 @@
 import { useState, useMemo } from "react";
+import { Dialog, DialogPanel, DialogTitle, Description } from "@headlessui/react";
+import { isAxiosError } from "axios";
 import {
     Search,
     Star,
@@ -47,6 +49,12 @@ interface RegisteredRestaurant {
     status: 'active' | 'on_hold';
     qrCodes: number;
     tableCount: number;
+    hasBar: boolean;
+    barLabel: string;
+    orderingMode: OrderingMode;
+    serviceChargePercent: string;
+    vatPercent: string;
+    pricesIncludeVat: boolean;
     paymentProcessor: string;
     subscriptionStart?: string;
     subscriptionEnd?: string;
@@ -73,6 +81,12 @@ const normalizeRestaurant = (restaurant: any): RegisteredRestaurant => ({
     status: restaurant?.status === "on_hold" ? "on_hold" : "active",
     qrCodes: Number(restaurant?.qrCodes ?? restaurant?.qr_codes ?? 10) || 10,
     tableCount: Number(restaurant?.tableCount ?? restaurant?.table_count ?? 10) || 10,
+    hasBar: (restaurant?.hasBar ?? restaurant?.has_bar) === true,
+    barLabel: String(restaurant?.barLabel ?? restaurant?.bar_label ?? "Bar"),
+    orderingMode: restaurant?.orderingMode === "staff" || restaurant?.orderingMode === "qr" ? restaurant.orderingMode : "both",
+    serviceChargePercent: String(restaurant?.serviceChargePercent ?? "0"),
+    vatPercent: String(restaurant?.vatPercent ?? "0"),
+    pricesIncludeVat: restaurant?.pricesIncludeVat === true,
     paymentProcessor: String(restaurant?.paymentProcessor ?? restaurant?.payment_processor ?? "stripe"),
     subscriptionStart: restaurant?.subscriptionStart ?? restaurant?.subscription_start ?? undefined,
     subscriptionEnd: restaurant?.subscriptionEnd ?? restaurant?.subscription_end ?? undefined,
@@ -100,6 +114,47 @@ const PAYMENT_PROVIDER_LABELS: Record<string, string> = {
 
 const getPaymentProviderLabel = (provider: string) =>
     PAYMENT_PROVIDER_LABELS[provider] || provider;
+type OrderingMode = "both" | "qr" | "staff";
+type BarSettings = { hasBar: boolean; barLabel: string; orderingMode: OrderingMode };
+
+function BarSettingsFields({ value, onChange }: { value: BarSettings; onChange: (updates: Partial<BarSettings>) => void }) {
+    const control = "w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-1 focus:ring-[#0055FE] outline-none";
+    return (
+        <fieldset className="rounded-lg border border-slate-200 p-4">
+            <legend className="px-1 text-sm font-semibold text-slate-900">Ordering system and service stations</legend>
+            <div className="grid gap-3 sm:grid-cols-2">
+                <label className="text-xs font-medium text-slate-700" htmlFor="restaurant-ordering-mode">
+                    <span className="mb-1 block">Ordering system</span>
+                </label>
+                <select id="restaurant-ordering-mode" className={control} value={value.orderingMode} onChange={(e) => onChange({ orderingMode: e.target.value as OrderingMode })}>
+                    <option value="both">Both portals</option><option value="qr">QR ordering</option><option value="staff">Table Service</option>
+                </select>
+                <label className="text-xs font-medium text-slate-700">
+                    <span className="mb-1 block">Bar enabled</span>
+                    <select className={control} value={String(value.hasBar)} onChange={(e) => onChange({ hasBar: e.target.value === "true" })}>
+                        <option value="false">Off</option>
+                        <option value="true">On</option>
+                    </select>
+                </label>
+                {value.hasBar && (
+                    <label className="text-xs font-medium text-slate-700">
+                        <span className="mb-1 block">Bar label</span>
+                        <input className={control} value={value.barLabel} placeholder="Bar" maxLength={40} required
+                            onChange={(e) => onChange({ barLabel: e.target.value })} />
+                    </label>
+                )}
+            </div>
+        </fieldset>
+    );
+}
+
+function restaurantSaveError(error: unknown, fallback = "Restaurant information could not be saved.") {
+    const data = isAxiosError<Record<string, unknown>>(error) ? error.response?.data : undefined;
+    if (isAxiosError(error) && error.response?.status === 401) return "Your Super Admin session has expired. Please sign in again.";
+    const detail = data?.barLabel ?? data?.bar_label ?? data?.detail ?? data?.error ?? (data && Object.values(data)[0]);
+    const message = Array.isArray(detail) ? detail[0] : detail;
+    return typeof message === "string" ? message : fallback;
+}
 
 const ScreenSuperAdminManagement = () => {
     const queryClient = useQueryClient();
@@ -109,6 +164,7 @@ const ScreenSuperAdminManagement = () => {
     const [countryFilter, setCountryFilter] = useState("all");
     const [statusFilter, setStatusFilter] = useState("all");
     const [pendingStatusChange, setPendingStatusChange] = useState<{ id: string; status: string } | null>(null);
+    const [confirmBarChange, setConfirmBarChange] = useState(false);
 
     // Modal States
     const [selectedRestaurant, setSelectedRestaurant] = useState<RegisteredRestaurant | null>(null);
@@ -132,6 +188,12 @@ const ScreenSuperAdminManagement = () => {
         country: "",
         qrCodes: 10,
         tableCount: 10,
+        hasBar: false,
+        barLabel: "Bar",
+        orderingMode: "both" as OrderingMode,
+        serviceChargePercent: "0",
+        vatPercent: "0",
+        pricesIncludeVat: false,
         paymentProcessor: "stripe",
         package: "Standard"
     });
@@ -150,6 +212,9 @@ const ScreenSuperAdminManagement = () => {
         ownerName: "",
         qrCodes: 10,
         tableCount: 10,
+        hasBar: false,
+        barLabel: "Bar",
+        orderingMode: "both" as OrderingMode,
         paymentProcessor: "stripe",
         package: "Standard", // UI Package Name
         plan: "standard",   // Backend Plan ID
@@ -159,7 +224,7 @@ const ScreenSuperAdminManagement = () => {
     });
 
     // --- Queries ---
-    const { data: restaurants = [], isLoading } = useQuery<RegisteredRestaurant[]>({
+    const { data: restaurants = [], isLoading, isError, error, refetch } = useQuery<RegisteredRestaurant[]>({
         queryKey: ['registered-restaurants', regionFilter],
         queryFn: async () => {
             const response = await cachedGet('/owners/registered-restaurants/', {
@@ -170,43 +235,19 @@ const ScreenSuperAdminManagement = () => {
         },
     });
 
-    // --- Mutations with Optimistic Updates (works without backend) ---
+    // --- Mutations ---
     const updateStatusMutation = useMutation({
-        mutationFn: async ({ id, status }: { id: string; status: string }) => {
-            // Try API call first
-            try {
-                const response = await axiosInstance.patch(`/owners/registered-restaurants/${id}/`, { status });
-                return response.data;
-            } catch {
-                // If API fails, return the update data for optimistic update
-                return { id, status };
-            }
-        },
-        onMutate: async ({ id, status }) => {
-            // Cancel outgoing refetches
-            await queryClient.cancelQueries({ queryKey: ['registered-restaurants'] });
-
-            // Snapshot previous value
-            const previousRestaurants = queryClient.getQueryData<RegisteredRestaurant[]>(['registered-restaurants']);
-
-            // Optimistically update the cache
-            queryClient.setQueryData<RegisteredRestaurant[]>(['registered-restaurants'], (old) =>
-                old?.map(r => r.id === id ? { ...r, status: status as 'active' | 'on_hold' } : r) || []
-            );
-
-            return { previousRestaurants };
-        },
-        onSuccess: () => {
+        mutationFn: ({ id, status }: { id: string; status: string }) =>
+            axiosInstance.patch(`/owners/registered-restaurants/${id}/`, { status }),
+        onSuccess: (_response, { id, status }) => {
             invalidateApiCache("registered-restaurants");
-            toast.success("Status updated");
+            queryClient.setQueriesData<RegisteredRestaurant[]>({ queryKey: ['registered-restaurants'] }, (rows) =>
+                rows?.map((row) => row.id === id ? { ...row, status: status as RegisteredRestaurant["status"] } : row)
+            );
+            setSelectedRestaurant((row) => row?.id === id ? { ...row, status: status as RegisteredRestaurant["status"] } : row);
+            toast.success(status === "on_hold" ? "Restaurant put on hold." : "Restaurant is active again.");
         },
-        onError: (_err, _vars, context) => {
-            // Rollback on error
-            if (context?.previousRestaurants) {
-                queryClient.setQueryData(['registered-restaurants'], context.previousRestaurants);
-            }
-            toast.error("Failed to update status");
-        }
+        onError: () => toast.error("The status was not changed. Please try again."),
     });
 
     const updateRestaurantMutation = useMutation({
@@ -220,6 +261,12 @@ const ScreenSuperAdminManagement = () => {
             country: string;
             qrCodes: number;
             tableCount: number;
+            hasBar: boolean;
+            barLabel: string;
+            orderingMode: OrderingMode;
+            serviceChargePercent: string;
+            vatPercent: string;
+            pricesIncludeVat: boolean;
             paymentProcessor: string;
             package: string;
         }) => {
@@ -232,39 +279,29 @@ const ScreenSuperAdminManagement = () => {
                 country: data.country,
                 qrCodes: data.qrCodes,
                 tableCount: data.tableCount,
+                ...(data.hasBar !== selectedRestaurant?.hasBar ? { hasBar: data.hasBar } : {}),
+                ...(data.hasBar && data.barLabel.trim() !== selectedRestaurant?.barLabel ? { barLabel: data.barLabel.trim() } : {}),
+                ...(data.orderingMode !== selectedRestaurant?.orderingMode ? { orderingMode: data.orderingMode } : {}),
+                serviceChargePercent: data.serviceChargePercent || "0",
+                vatPercent: data.vatPercent || "0",
+                pricesIncludeVat: data.pricesIncludeVat,
                 paymentProcessor: data.paymentProcessor,
                 package: data.package,
             };
             const response = await axiosInstance.patch(`/owners/registered-restaurants/${data.id}/`, payload);
             return response.data;
         },
-        onMutate: async (data) => {
-            await queryClient.cancelQueries({ queryKey: ['registered-restaurants'] });
-            const previousRestaurants = queryClient.getQueryData<RegisteredRestaurant[]>(['registered-restaurants']);
-
-            queryClient.setQueryData<RegisteredRestaurant[]>(['registered-restaurants'], (old) =>
-                old?.map(r => r.id === data.id ? { ...r, ...data } : r) || []
-            );
-
-            return { previousRestaurants };
-        },
-        onSuccess: (_response, updatedRestaurant) => {
+        onSuccess: (result, data) => {
             invalidateApiCache("registered-restaurants");
-            queryClient.invalidateQueries({ queryKey: ['registered-restaurants'] });
-            setSelectedRestaurant((currentRestaurant) =>
-                currentRestaurant?.id === updatedRestaurant.id
-                    ? { ...currentRestaurant, ...updatedRestaurant }
-                    : currentRestaurant
+            const saved = { ...data, hasBar: result.hasBar, barLabel: result.barLabel, orderingMode: result.orderingMode, serviceChargePercent: result.serviceChargePercent, vatPercent: result.vatPercent, pricesIncludeVat: result.pricesIncludeVat };
+            queryClient.setQueriesData<RegisteredRestaurant[]>({ queryKey: ['registered-restaurants'] }, (restaurants) =>
+                restaurants?.map((restaurant) => restaurant.id === data.id ? { ...restaurant, ...saved } : restaurant)
             );
-            toast.success("Restaurant updated");
+            setSelectedRestaurant((restaurant) => restaurant?.id === data.id ? { ...restaurant, ...saved } : restaurant);
+            setEditForm((form) => ({ ...form, hasBar: saved.hasBar, barLabel: saved.barLabel }));
+            toast.success("Information saved.");
             setIsEditing(false);
         },
-        onError: (_err, _vars, context) => {
-            if (context?.previousRestaurants) {
-                queryClient.setQueryData(['registered-restaurants'], context.previousRestaurants);
-            }
-            toast.error("Failed to update");
-        }
     });
 
     const createRestaurantMutation = useMutation({
@@ -284,28 +321,16 @@ const ScreenSuperAdminManagement = () => {
                 subscription_months: data.subscriptionMonths,
                 qr_codes: data.qrCodes,
                 table_count: data.tableCount,
+                has_bar: data.hasBar,
+                ordering_mode: data.orderingMode,
+                ...(data.hasBar ? { bar_label: data.barLabel.trim() } : {}),
                 payment_processor: data.paymentProcessor,
                 whatsapp_enabled: data.whatsappEnabled,
                 password: data.ownerPassword
             };
 
-            try {
-                const response = await axiosInstance.post('/owners/registered-restaurants/', payload);
-                return response.data;
-            } catch (error: any) {
-                // If backend fails, throw to trigger onError
-                // Except validation errors which we might want to show?
-                // For now, let's allow optimistic fallback ONLY if no backend at all (dev mode without backend)
-                // But user wants "Production Level". So we should rely on backend.
-                if (error.response) throw error; // Real backend error
-
-                // Dev/Demo Fallback
-                const newId = `rest-${Date.now()}`;
-                return {
-                    message: "Created locally (Demo)",
-                    credentials: { email: data.email, password: "demo-password-123", username: "demo_user" }
-                };
-            }
+            const response = await axiosInstance.post('/owners/registered-restaurants/', payload);
+            return response.data;
         },
         onSuccess: (data) => {
             // Data contains { message, credentials, ... }
@@ -323,52 +348,22 @@ const ScreenSuperAdminManagement = () => {
             setIsAddOpen(false);
             resetNewRestaurant();
         },
-        onError: (err: any) => {
-            const msg = err?.response?.data?.detail || err?.response?.data?.message || "Failed to add restaurant";
-            // If validation errors (dict), show first one
-            if (err?.response?.data && typeof err.response.data === 'object' && !err.response.data.detail) {
-                const firstKey = Object.keys(err.response.data)[0];
-                const firstErr = err.response.data[firstKey];
-                toast.error(`${firstKey}: ${Array.isArray(firstErr) ? firstErr[0] : firstErr}`);
-            } else {
-                toast.error(msg);
-            }
-        }
     });
 
     const deleteRestaurantMutation = useMutation({
-        mutationFn: async (id: string) => {
-            try {
-                const response = await axiosInstance.delete(`/owners/registered-restaurants/${id}/`);
-                return response.data;
-            } catch {
-                return { id };
-            }
-        },
-        onMutate: async (id) => {
-            await queryClient.cancelQueries({ queryKey: ['registered-restaurants'] });
-            const previousRestaurants = queryClient.getQueryData<RegisteredRestaurant[]>(['registered-restaurants']);
-
-            queryClient.setQueryData<RegisteredRestaurant[]>(['registered-restaurants'], (old) =>
-                old?.filter(r => r.id !== id) || []
-            );
-
-            return { previousRestaurants };
-        },
-        onSuccess: () => {
+        mutationFn: (id: string) => axiosInstance.delete(`/owners/registered-restaurants/${id}/`),
+        onSuccess: (_response, id) => {
             invalidateApiCache("registered-restaurants");
+            queryClient.setQueriesData<RegisteredRestaurant[]>({ queryKey: ['registered-restaurants'] }, (rows) =>
+                rows?.filter((row) => row.id !== id)
+            );
             toast.success("Restaurant deleted");
             setIsDeleteOpen(false);
             setRestaurantToDelete(null);
             setDeleteConfirmText("");
             setSelectedRestaurant(null);
         },
-        onError: (_err, _vars, context) => {
-            if (context?.previousRestaurants) {
-                queryClient.setQueryData(['registered-restaurants'], context.previousRestaurants);
-            }
-            toast.error("Failed to delete");
-        }
+        onError: () => toast.error("The restaurant was not deleted. Please try again."),
     });
 
     // --- Computed ---
@@ -429,6 +424,7 @@ const ScreenSuperAdminManagement = () => {
 
     const handleViewRestaurant = (restaurant: RegisteredRestaurant) => {
         setSelectedRestaurant(restaurant);
+        updateRestaurantMutation.reset();
         setEditForm({
             region: restaurant.region || "UAE",
             location: restaurant.location || "",
@@ -438,6 +434,12 @@ const ScreenSuperAdminManagement = () => {
             country: restaurant.country || "",
             qrCodes: restaurant.qrCodes || 10,
             tableCount: restaurant.tableCount || 10,
+            hasBar: restaurant.hasBar,
+            barLabel: restaurant.barLabel,
+            orderingMode: restaurant.orderingMode,
+            serviceChargePercent: restaurant.serviceChargePercent,
+            vatPercent: restaurant.vatPercent,
+            pricesIncludeVat: restaurant.pricesIncludeVat,
             paymentProcessor: restaurant.paymentProcessor || "stripe",
             package: restaurant.package || "Standard"
         });
@@ -457,7 +459,7 @@ const ScreenSuperAdminManagement = () => {
         }
     };
 
-    const handleSaveChanges = () => {
+    const saveRestaurant = () => {
         if (selectedRestaurant) {
             updateRestaurantMutation.mutate({
                 id: selectedRestaurant.id,
@@ -466,10 +468,15 @@ const ScreenSuperAdminManagement = () => {
         }
     };
 
+    const handleSaveChanges = () => {
+        if (editForm.hasBar !== selectedRestaurant?.hasBar) setConfirmBarChange(true);
+        else saveRestaurant();
+    };
+
     const resetNewRestaurant = () => {
         setNewRestaurant({
             name: "", location: "", region: "UAE", city: "Dubai", country: "UAE", phone: "", email: "", ownerName: "",
-            qrCodes: 10, tableCount: 10, paymentProcessor: "stripe", package: "Standard", plan: "standard", subscriptionMonths: 12, whatsappEnabled: false, ownerPassword: ""
+            qrCodes: 10, tableCount: 10, hasBar: false, barLabel: "Bar", orderingMode: "both", paymentProcessor: "stripe", package: "Standard", plan: "standard", subscriptionMonths: 12, whatsappEnabled: false, ownerPassword: ""
         });
     };
 
@@ -497,13 +504,23 @@ const ScreenSuperAdminManagement = () => {
         );
     }
 
+    if (isError) {
+        return (
+            <div role="alert" className="rounded-xl border border-slate-200 bg-white p-5">
+                <h2 className="font-semibold text-slate-900">Couldn’t load restaurant information</h2>
+                <p className="mt-2 text-sm text-slate-600">{restaurantSaveError(error, "The restaurant directory is unavailable.")}</p>
+                <button type="button" className="mt-4 rounded-lg bg-[#0055FE] px-4 py-2 text-sm font-semibold text-white" onClick={() => void refetch()}>Try again</button>
+            </div>
+        );
+    }
+
     return (
         <div className="space-y-6 animate-fadeIn">
 
             {/* --- Header Row --- */}
             <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
                 <h2 className="text-lg font-semibold text-slate-900">Restaurant Management</h2>
-                <div className="flex gap-3 w-full sm:w-auto">
+                <div className="flex flex-wrap gap-3 w-full sm:w-auto">
                     <select
                         value={regionFilter}
                         onChange={(e) => setRegionFilter(e.target.value as "all" | RegionCode)}
@@ -547,7 +564,7 @@ const ScreenSuperAdminManagement = () => {
                     <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl">
                         <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-amber-50 text-amber-600"><AlertTriangle className="h-5 w-5" /></div>
                         <h3 className="text-lg font-semibold text-slate-900">Put restaurant on hold?</h3>
-                        <p className="mt-2 text-sm text-slate-500">This pauses the account in Super Admin management. Confirm before applying this status change.</p>
+                        <p className="mt-2 text-sm text-slate-500">Guests will not be able to order from their table QR codes, and kitchen and cashier screens stop, until you make it active again.</p>
                         <div className="mt-6 flex justify-end gap-3">
                             <button onClick={() => setPendingStatusChange(null)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm font-medium text-slate-700">Cancel</button>
                             <button onClick={confirmPendingStatusChange} className="rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-white">Confirm On Hold</button>
@@ -706,16 +723,6 @@ const ScreenSuperAdminManagement = () => {
                                         />
                                     </div>
                                     <div className="col-span-2">
-                                        <label className="block text-xs font-medium text-slate-700 mb-1">Owner Name <span className="text-red-500">*</span></label>
-                                        <input
-                                            type="text"
-                                            value={newRestaurant.ownerName}
-                                            onChange={(e) => setNewRestaurant({ ...newRestaurant, ownerName: e.target.value })}
-                                            placeholder="e.g. John Doe"
-                                            className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-1 focus:ring-[#0055FE] outline-none"
-                                        />
-                                    </div>
-                                    <div className="col-span-2">
                                         <label className="block text-xs font-medium text-slate-700 mb-1">Location / Address <span className="text-red-500">*</span></label>
                                         <input
                                             type="text"
@@ -784,12 +791,6 @@ const ScreenSuperAdminManagement = () => {
                                         <label className="block text-xs font-medium text-slate-700 mb-1">Owner Name <span className="text-red-500">*</span></label>
                                         <input
                                             type="text"
-                                            // Handling owner name in state - assuming we add 'ownerName' to newRestaurant state or use existing fields
-                                            // Ideally we should update the state object definition first. For now, I'll direct map it if I update state.
-                                            // Let's assume I will update state definition in next step. For now capturing in temp field or adding to object.
-                                            // Wait, I can't edit state definition in this tool call. 
-                                            // I will use 'phone' and 'email' which exist. I need to add 'ownerName' to state object later.
-                                            // I'll add a placeholder input that updates 'ownerName' which I'll add to state.
                                             value={(newRestaurant as any).ownerName || ""}
                                             onChange={(e) => setNewRestaurant({ ...newRestaurant, ownerName: e.target.value } as any)}
                                             placeholder="e.g. John Doe"
@@ -936,9 +937,13 @@ const ScreenSuperAdminManagement = () => {
                                         </div>
                                     </div>
                                 </div>
+                                <div className="mt-4"><BarSettingsFields value={newRestaurant} onChange={(updates) => setNewRestaurant({ ...newRestaurant, ...updates })} /></div>
                             </div>
                         </div>
 
+                        {createRestaurantMutation.isError && (
+                            <p role="alert" className="mx-6 mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{restaurantSaveError(createRestaurantMutation.error)}</p>
+                        )}
                         {/* Modal Footer */}
                         <div className="p-6 border-t border-slate-100 bg-slate-50 flex justify-end gap-3">
                             <button
@@ -950,8 +955,8 @@ const ScreenSuperAdminManagement = () => {
                             <button
                                 data-testid="submit-btn"
                                 onClick={() => createRestaurantMutation.mutate(newRestaurant)}
-                                disabled={createRestaurantMutation.isPending || !isNewRestaurantComplete}
-                                aria-disabled={createRestaurantMutation.isPending || !isNewRestaurantComplete}
+                                disabled={createRestaurantMutation.isPending || !isNewRestaurantComplete || (newRestaurant.hasBar && !newRestaurant.barLabel.trim())}
+                                aria-disabled={createRestaurantMutation.isPending || !isNewRestaurantComplete || (newRestaurant.hasBar && !newRestaurant.barLabel.trim())}
                                 title={!isNewRestaurantComplete ? "Complete all required fields before registering" : undefined}
                                 className="px-5 py-2.5 bg-[#0055FE] hover:bg-[#0047D1] disabled:bg-slate-300 text-white rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shadow-lg shadow-blue-500/20"
                             >
@@ -1110,6 +1115,9 @@ const ScreenSuperAdminManagement = () => {
                             </div>
 
                             {/* Subscription Info */}
+                            <p className="text-sm text-slate-700">Bar enabled <strong>{selectedRestaurant.hasBar ? "On" : "Off"}</strong>
+                                {selectedRestaurant.hasBar && <span className="ml-2 text-slate-500">{selectedRestaurant.barLabel}</span>}
+                            </p>
                             {selectedRestaurant.subscriptionStart && (
                                 <div className="flex items-center gap-2 text-xs text-slate-500">
                                     <Calendar className="h-3.5 w-3.5" />
@@ -1196,6 +1204,10 @@ const ScreenSuperAdminManagement = () => {
                                     <label className="block text-xs font-medium text-slate-700 mb-1">Email</label>
                                     <input type="email" value={editForm.email} onChange={(e) => setEditForm({ ...editForm, email: e.target.value })} className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-1 focus:ring-[#0055FE] outline-none" />
                                 </div>
+                                <div className="col-span-2">
+                                    <label className="block text-xs font-medium text-slate-700 mb-1">Location / Address</label>
+                                    <input type="text" value={editForm.location} onChange={(e) => setEditForm({ ...editForm, location: e.target.value })} className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-1 focus:ring-[#0055FE] outline-none" />
+                                </div>
                                 <div>
                                     <label className="block text-xs font-medium text-slate-700 mb-1">City</label>
                                     <input type="text" value={editForm.city} onChange={(e) => setEditForm({ ...editForm, city: e.target.value })} className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-1 focus:ring-[#0055FE] outline-none" />
@@ -1203,10 +1215,6 @@ const ScreenSuperAdminManagement = () => {
                                 <div>
                                     <label className="block text-xs font-medium text-slate-700 mb-1">Country</label>
                                     <input type="text" value={editForm.country} onChange={(e) => setEditForm({ ...editForm, country: e.target.value })} className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-1 focus:ring-[#0055FE] outline-none" />
-                                </div>
-                                <div className="col-span-2">
-                                    <label className="block text-xs font-medium text-slate-700 mb-1">Location / Address</label>
-                                    <input type="text" value={editForm.location} onChange={(e) => setEditForm({ ...editForm, location: e.target.value })} className="w-full bg-white border border-slate-200 rounded-lg px-3 py-2 text-sm focus:ring-1 focus:ring-[#0055FE] outline-none" />
                                 </div>
                             </div>
                             <div className="grid grid-cols-3 gap-4">
@@ -1234,6 +1242,22 @@ const ScreenSuperAdminManagement = () => {
                                     </div>
                                 </div>
                             </div>
+                            <BarSettingsFields value={editForm} onChange={(updates) => setEditForm({ ...editForm, ...updates })} />
+                            <fieldset className="rounded-lg border border-slate-200 p-4">
+                                <legend className="px-1 text-sm font-semibold text-slate-900">Table Service charges</legend>
+                                <div className="grid gap-3 sm:grid-cols-2">
+                                    <label className="text-xs font-medium text-slate-700">Service charge (%)
+                                        <input type="number" min="0" max="100" step="0.01" className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2" value={editForm.serviceChargePercent} onChange={(e) => setEditForm({ ...editForm, serviceChargePercent: e.target.value })} />
+                                    </label>
+                                    <label className="text-xs font-medium text-slate-700">VAT (%)
+                                        <input type="number" min="0" max="100" step="0.01" className="mt-1 block w-full rounded-lg border border-slate-200 px-3 py-2" value={editForm.vatPercent} onChange={(e) => setEditForm({ ...editForm, vatPercent: e.target.value })} />
+                                    </label>
+                                    <label className="flex items-center gap-2 text-xs font-medium text-slate-700"><input type="checkbox" checked={editForm.pricesIncludeVat} onChange={(e) => setEditForm({ ...editForm, pricesIncludeVat: e.target.checked })} /> Menu prices include VAT</label>
+                                </div>
+                            </fieldset>
+                            {updateRestaurantMutation.isError && (
+                                <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{restaurantSaveError(updateRestaurantMutation.error)}</p>
+                            )}
                             <div>
                                 <label className="block text-xs font-medium text-slate-700 mb-1">Package</label>
                                 <div className="relative">
@@ -1255,7 +1279,7 @@ const ScreenSuperAdminManagement = () => {
                             <button
                                 data-testid="submit-btn"
                                 onClick={handleSaveChanges}
-                                disabled={updateRestaurantMutation.isPending}
+                                disabled={updateRestaurantMutation.isPending || (editForm.hasBar && !editForm.barLabel.trim())}
                                 className="px-5 py-2.5 bg-[#0055FE] hover:bg-[#0047D1] disabled:bg-slate-300 text-white rounded-lg text-sm font-medium transition-colors flex items-center gap-2"
                             >
                                 {updateRestaurantMutation.isPending ? <Loader2 className="animate-spin h-4 w-4" /> : <Edit2 className="h-4 w-4" />}
@@ -1265,6 +1289,22 @@ const ScreenSuperAdminManagement = () => {
                     </div>
                 </div>
             )}
+
+            <Dialog open={confirmBarChange} onClose={setConfirmBarChange} className="fixed inset-0 z-[70]">
+                <div className="fixed inset-0 bg-black/55" aria-hidden="true" />
+                <div className="fixed inset-0 flex items-center justify-center p-4">
+                    <DialogPanel className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl">
+                        <DialogTitle className="font-semibold text-slate-900">Confirm restaurant access changes</DialogTitle>
+                        <Description className="mt-2 text-sm text-slate-600">
+                            {editForm.hasBar ? "The Bar catalog and bartender access will be available. Bar items can be sent to the Bar." : "Serve or cancel open Bar tickets first. Bartender access is suspended while the Bar is off, and future Table Service drinks go to Kitchen. The Bar catalog stays saved."}
+                        </Description>
+                        <div className="mt-6 flex justify-end gap-3">
+                            <button type="button" data-autofocus onClick={() => setConfirmBarChange(false)} className="rounded-lg border border-slate-200 px-4 py-2 text-sm">Cancel</button>
+                            <button type="button" onClick={() => { setConfirmBarChange(false); saveRestaurant(); }} className="rounded-lg bg-[#0055FE] px-4 py-2 text-sm font-semibold text-white">Confirm and save</button>
+                        </div>
+                    </DialogPanel>
+                </div>
+            </Dialog>
 
             {/* --- Credentials Modal --- */}
             {credentialModalOpen && createdCredentials && (

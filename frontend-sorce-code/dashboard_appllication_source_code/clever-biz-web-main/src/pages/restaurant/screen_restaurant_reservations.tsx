@@ -78,6 +78,7 @@ type Dialog360Settings = {
   displayNumber: string;
   channelId: string;
   callbackUrl: string;
+  webhookRegistered: boolean;
   verifyToken: string;
   specialPhrases?: {
     reminder24hTemplate?: string;
@@ -94,9 +95,19 @@ type ReservationSettings = {
   reservation_slot_end: string;
 };
 
+type ReservationSummary = {
+  total: number;
+  statusCounts: Record<string, number>;
+  sourceCounts: Record<string, number>;
+  averagePartySize: number;
+  busiestHours: Array<{ hour: number; count: number }>;
+  completed: number;
+  noShows: number;
+};
+
 const BRAND = "#0055FE";
 const WHATSAPP = "#25D366";
-const HISTORY_PAGE_SIZE = 200;
+const HISTORY_PAGE_SIZE = 10;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const formatApiError = (data: any, fallback: string) => {
@@ -453,6 +464,14 @@ const Dialog360StatusCard = ({
   };
 
   const saveSettings = async () => {
+    if (form.enabled && form.chatbotEnabled && !form.phoneNumberId.trim()) {
+      toast.error("Phone Number ID is required to enable WhatsApp reservations");
+      return;
+    }
+    if (form.enabled && form.chatbotEnabled && !form.apiKey.trim() && !settings?.configured) {
+      toast.error("360dialog API key is required to complete the first setup");
+      return;
+    }
     setSaving(true);
     try {
       const payload: Record<string, unknown> = {
@@ -471,12 +490,13 @@ const Dialog360StatusCard = ({
           followUpTemplate: form.followUpTemplate.trim(),
           templateLanguage: form.templateLanguage.trim() || "en",
         },
+        registerWebhook: form.enabled && form.chatbotEnabled,
       };
       if (form.apiKey.trim()) payload.apiKey = form.apiKey.trim();
       const response = await axiosInstance.patch("/owners/whatsapp/360dialog-settings/", payload);
       onSaved(response.data);
       setEditing(false);
-      toast.success("WhatsApp settings saved");
+      toast.success(response.data?.webhookRegistered ? "WhatsApp connected and webhook registered" : "WhatsApp settings saved");
     } catch (error: any) {
       toast.error(formatApiError(error?.response?.data, "Could not save WhatsApp settings"));
     } finally {
@@ -486,13 +506,17 @@ const Dialog360StatusCard = ({
 
   const copyWebhook = async () => {
     if (!settings?.callbackUrl) return;
-    await navigator.clipboard?.writeText(settings.callbackUrl);
-    toast.success("WhatsApp webhook URL copied");
+    try {
+      await navigator.clipboard.writeText(settings.callbackUrl);
+      toast.success("WhatsApp webhook URL copied");
+    } catch {
+      toast.error("Clipboard unavailable. Select and copy the webhook URL.");
+    }
   };
 
   return (
     <div className="mb-6 rounded-2xl border border-emerald-100 bg-white p-4 shadow-sm">
-      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+      <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
         <div className="flex gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
             <MessageCircle className="h-5 w-5" strokeWidth={1.8} />
@@ -523,7 +547,7 @@ const Dialog360StatusCard = ({
           </div>
         </div>
 
-        <div className="grid gap-2 text-xs text-slate-600 sm:grid-cols-2 lg:min-w-[520px]">
+        <div className="grid min-w-0 grid-cols-1 gap-2 text-xs text-slate-600 sm:grid-cols-2 xl:min-w-[480px]">
           <div className="rounded-xl bg-slate-50 p-3">
             <p className="font-semibold uppercase tracking-wide text-slate-400">WABA ID</p>
             <p className="mt-1 truncate font-medium text-slate-800">{settings?.wabaId || "Not set"}</p>
@@ -540,10 +564,13 @@ const Dialog360StatusCard = ({
             type="button"
             onClick={copyWebhook}
             disabled={!settings?.callbackUrl}
-            className="rounded-xl border border-slate-200 bg-white p-3 text-left transition-colors hover:border-emerald-200 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
+            className="min-w-0 rounded-xl border border-slate-200 bg-white p-3 text-left transition-colors hover:border-emerald-200 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
           >
             <p className="font-semibold uppercase tracking-wide text-slate-400">Webhook URL</p>
-            <p className="mt-1 truncate font-medium text-slate-800">{settings?.callbackUrl || "Unavailable"}</p>
+            <p className="mt-1 break-all font-medium text-slate-800 select-text">{settings?.callbackUrl || "Unavailable"}</p>
+            <p className={`mt-1 text-[10px] font-semibold ${settings?.webhookRegistered ? "text-emerald-600" : "text-amber-600"}`}>
+              {settings?.webhookRegistered ? "Registered with 360dialog" : "Not registered"}
+            </p>
           </button>
         </div>
       </div>
@@ -698,15 +725,14 @@ const ScreenRestaurantReservations = () => {
   const locale = getActiveRestaurantLocale();
   const timezone = getActiveRestaurantTimezone();
   const { userRole } = useRole();
+  const canManageReservations = userRole === "owner" || userRole === "manager";
   const {
     reservations,
     reservationsCurrentPage,
     reservationsSearchQuery,
     reservationStatusReport,
-    allDevices,
     fetchReservations,
     fetchReservationStatusReport,
-    fetchAllDevices,
     fetchDeviceStats,
     updateDeviceStatus,
     setReservationsCurrentPage,
@@ -737,13 +763,27 @@ const ScreenRestaurantReservations = () => {
   const [historySource, setHistorySource] = useState("all");
   const [historyStart, setHistoryStart] = useState("");
   const [historyEnd, setHistoryEnd] = useState("");
-  const [historyReservations, setHistoryReservations] = useState<any[]>([]);
   const [dayReservations, setDayReservations] = useState<any[] | null>(null);
+  const [reservationDevices, setReservationDevices] = useState<any[]>([]);
+  const [historyReservations, setHistoryReservations] = useState<any[]>([]);
+  const [historySummary, setHistorySummary] = useState<ReservationSummary | null>(null);
+  const [historyCount, setHistoryCount] = useState(0);
+  const [historyPage, setHistoryPage] = useState(1);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [historyRefreshKey, setHistoryRefreshKey] = useState(0);
+  const [debouncedHistorySearch, setDebouncedHistorySearch] = useState("");
   const [dialog360Settings, setDialog360Settings] = useState<Dialog360Settings | null>(null);
   const [dialog360Loading, setDialog360Loading] = useState(true);
+
+  const loadReservationDevices = useCallback(async () => {
+    try {
+      const response = await axiosInstance.get("/owners/devicesall/");
+      setReservationDevices(Array.isArray(response.data) ? response.data : response.data?.results || []);
+    } catch {
+      setReservationDevices([]);
+    }
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedSearchQuery(reservationsSearchQuery), 350);
@@ -757,63 +797,85 @@ const ScreenRestaurantReservations = () => {
   }, [reservationsCurrentPage, debouncedSearchQuery, selectedDate, fetchReservations, fetchReservationStatusReport]);
 
   useEffect(() => {
-    if (tab !== "history") return;
-    let active = true;
-
-    const loadHistory = async () => {
-      setHistoryLoading(true);
-      setHistoryError("");
-      try {
-        const collected: any[] = [];
-        let page = 1;
-        let hasNext = true;
-
-        while (hasNext) {
-          const response = await axiosInstance.get(`${getReservationBase(userRole)}/`, {
-            params: { page, page_size: HISTORY_PAGE_SIZE },
-          });
-          const payload = response.data;
-          const batch = Array.isArray(payload)
-            ? payload
-            : Array.isArray(payload?.results)
-              ? payload.results
-              : [];
-          collected.push(...batch);
-          hasNext = !Array.isArray(payload) && batch.length > 0 && Boolean(payload?.next);
-          page += 1;
-        }
-
-        if (active) {
-          const uniqueReservations = Array.from(
-            new Map(
-              collected.map((reservation: any, index: number) => [
-                String(reservation.id ?? `${reservation.reservationTime ?? "reservation"}-${index}`),
-                reservation,
-              ]),
-            ).values(),
-          );
-          setHistoryReservations(uniqueReservations);
-        }
-      } catch {
-        if (active) setHistoryError("Unable to load reservation history.");
-      } finally {
-        if (active) setHistoryLoading(false);
-      }
+    const refreshVisibleReservations = () => {
+      if (document.visibilityState !== "visible") return;
+      const dateString = selectedDate ? normaliseDateInput(selectedDate) : undefined;
+      fetchReservations(reservationsCurrentPage, debouncedSearchQuery, dateString);
+      fetchReservationStatusReport();
     };
 
-    void loadHistory();
+    const interval = window.setInterval(refreshVisibleReservations, 15_000);
+    window.addEventListener("focus", refreshVisibleReservations);
     return () => {
-      active = false;
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshVisibleReservations);
     };
-  }, [historyRefreshKey, tab, userRole]);
+  }, [
+    debouncedSearchQuery,
+    fetchReservationStatusReport,
+    fetchReservations,
+    reservationsCurrentPage,
+    selectedDate,
+  ]);
 
   useEffect(() => {
-    fetchAllDevices(1, "");
+    loadReservationDevices();
     fetchDeviceStats();
-  }, [fetchAllDevices, fetchDeviceStats]);
+  }, [fetchDeviceStats, loadReservationDevices]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedHistorySearch(historySearch);
+      setHistoryPage(1);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [historySearch]);
+
+  useEffect(() => {
+    setHistoryPage(1);
+  }, [historyStatus, historySource, historyStart, historyEnd]);
+
+  useEffect(() => {
+    if (tab !== "history") return;
+    let mounted = true;
+    const params: Record<string, string | number> = { page: historyPage, page_size: HISTORY_PAGE_SIZE };
+    if (debouncedHistorySearch) params.search = debouncedHistorySearch;
+    if (historyStatus !== "all") params.status = historyStatus;
+    if (historySource !== "all") params.source = historySource;
+    if (historyStart) params.start_date = historyStart;
+    if (historyEnd) params.end_date = historyEnd;
+
+    setHistoryLoading(true);
+    setHistoryError("");
+    Promise.all([
+      axiosInstance.get(`${getReservationBase(userRole)}/`, { params }),
+      axiosInstance.get(`${getReservationBase(userRole)}/summary/`, { params }),
+    ])
+      .then(([historyResponse, summaryResponse]) => {
+        if (!mounted) return;
+        const payload = historyResponse.data;
+        setHistoryReservations(Array.isArray(payload) ? payload : payload?.results || []);
+        setHistoryCount(Array.isArray(payload) ? payload.length : Number(payload?.count || 0));
+        setHistorySummary(summaryResponse.data);
+      })
+      .catch(() => {
+        if (!mounted) return;
+        setHistoryReservations([]);
+        setHistoryCount(0);
+        setHistorySummary(null);
+        setHistoryError("Unable to load reservation history.");
+      })
+      .finally(() => {
+        if (mounted) setHistoryLoading(false);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [debouncedHistorySearch, historyEnd, historyPage, historyRefreshKey, historySource, historyStart, historyStatus, reservations, tab, userRole]);
 
   useEffect(() => {
     let mounted = true;
+    if (userRole !== "owner" && userRole !== "manager") return;
     setDialog360Loading(true);
     axiosInstance
       .get("/owners/whatsapp/360dialog-settings/")
@@ -829,7 +891,7 @@ const ScreenRestaurantReservations = () => {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [userRole]);
 
   const loadDayReservations = useCallback(async () => {
     if (!selectedDate || !userRole) {
@@ -866,20 +928,15 @@ const ScreenRestaurantReservations = () => {
   }, [loadDayReservations, reservationRefreshSignature]);
 
   const normalizedReservations = useMemo(
-    () => normalizeReservationRecords(reservations || [], allDevices || []),
-    [allDevices, reservations],
+    () => normalizeReservationRecords(reservations || [], reservationDevices),
+    [reservationDevices, reservations],
   );
 
   const normalizedDayReservations = useMemo(
     () => dayReservations === null
       ? normalizedReservations
-      : normalizeReservationRecords(dayReservations, allDevices || []),
-    [allDevices, dayReservations, normalizedReservations],
-  );
-
-  const normalizedHistoryReservations = useMemo(
-    () => normalizeReservationRecords(historyReservations, allDevices || []),
-    [allDevices, historyReservations],
+      : normalizeReservationRecords(dayReservations, reservationDevices),
+    [reservationDevices, dayReservations, normalizedReservations],
   );
 
   const filteredReservations = useMemo(() => {
@@ -894,7 +951,6 @@ const ScreenRestaurantReservations = () => {
     });
   }, [debouncedSearchQuery, normalizedDayReservations, statusFilter]);
 
-  const todaysReservations = normalizedDayReservations;
   const counts = useMemo(() => {
     const base = {
       all: normalizedDayReservations.length,
@@ -916,12 +972,12 @@ const ScreenRestaurantReservations = () => {
 
   const areas = useMemo(() => {
     const set = new Set<string>(["All Areas"]);
-    (allDevices || []).forEach((device: any) => set.add(device.region || device.area || "Primary"));
+    reservationDevices.forEach((device: any) => set.add(device.region || device.area || "Primary"));
     return Array.from(set);
-  }, [allDevices]);
+  }, [reservationDevices]);
 
   const tableRows = useMemo(() => {
-    return (allDevices || [])
+    return reservationDevices
       .filter((device: any) => areaFilter === "All Areas" || (device.region || device.area || "Primary") === areaFilter)
       .map((device: any) => {
         const deviceReservations = normalizedDayReservations
@@ -933,7 +989,7 @@ const ScreenRestaurantReservations = () => {
         const tableStatus = action === "hold" ? "unavailable" : current ? "occupied" : next ? "reserved" : "available";
         return { device, current, next, tableStatus };
       });
-  }, [allDevices, areaFilter, normalizedDayReservations]);
+  }, [areaFilter, normalizedDayReservations, reservationDevices]);
 
   const availableWalkInTables = useMemo(() => {
     let walkInStart = Date.now();
@@ -949,7 +1005,7 @@ const ScreenRestaurantReservations = () => {
     const guests = Number(createForm.guestCount) || 1;
     const occupyingStatuses = new Set(["confirmed", "accept", "overdue", "seated", "extended"]);
 
-    return (allDevices || []).filter((device: any) => {
+    return reservationDevices.filter((device: any) => {
       if (String(device.action || "active").toLowerCase() !== "active") return false;
       if (Number(device.capacity || 0) < guests) return false;
       return !normalizedDayReservations.some((reservation: any) => {
@@ -964,54 +1020,45 @@ const ScreenRestaurantReservations = () => {
       });
     });
   }, [
-    allDevices,
     createForm.date,
     createForm.durationMinutes,
     createForm.guestCount,
     createForm.time,
     normalizedDayReservations,
+    reservationDevices,
     reservationSettings.reservation_duration_minutes,
     timezone,
   ]);
 
-  const historyRows = useMemo(() => {
-    return normalizedHistoryReservations.filter((reservation) => {
-      const haystack = `${reservation.customerName || ""} ${reservation.cellNumber || ""} ${reservation.id || ""}`.toLowerCase();
-      if (historySearch && !haystack.includes(historySearch.toLowerCase())) return false;
-      if (historyStatus !== "all" && reservation.statusKey !== historyStatus) return false;
-      if (historySource !== "all" && reservation.sourceKey !== historySource) return false;
-      const time = new Date(reservation.reservationTime).getTime();
-      if (historyStart && time < new Date(historyStart).setHours(0, 0, 0, 0)) return false;
-      if (historyEnd && time > new Date(historyEnd).setHours(23, 59, 59, 999)) return false;
-      return true;
-    });
-  }, [historyEnd, historySearch, historySource, historyStart, historyStatus, normalizedHistoryReservations]);
+  const historyRows = useMemo(
+    () => normalizeReservationRecords(historyReservations, reservationDevices),
+    [historyReservations, reservationDevices],
+  );
 
   const historyStats = useMemo(() => {
-    const total = historyRows.length;
-    const completed = historyRows.filter((row) => ["finished", "confirmed"].includes(row.statusKey)).length;
-    const noShows = historyRows.filter((row) => row.statusKey === "no_show").length;
-    const avgParty = total ? Math.round(historyRows.reduce((sum, row) => sum + Number(row.guestNo || 0), 0) / total) : 0;
+    const total = Number(historySummary?.total || 0);
+    const completed = Number(historySummary?.completed || 0);
+    const noShows = Number(historySummary?.noShows || 0);
+    const avgParty = Math.round(Number(historySummary?.averagePartySize || 0));
     return { total, completed, noShows, avgParty };
-  }, [historyRows]);
+  }, [historySummary]);
 
   const sourceStats = useMemo(() => {
-    const total = Math.max(historyRows.length, 1);
+    const total = Math.max(Number(historySummary?.total || 0), 1);
     return (Object.keys(sourceConfig) as SourceKey[]).map((source) => {
-      const count = historyRows.filter((row) => row.sourceKey === source).length;
+      const count = Number(historySummary?.sourceCounts?.[source] || 0);
       return { source, count, pct: Math.round((count / total) * 100) };
     });
-  }, [historyRows]);
+  }, [historySummary]);
 
   const busiestHours = useMemo(() => {
     const hours = Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
-    historyRows.forEach((row) => {
-      const hour = new Date(row.reservationTime).getHours();
-      if (hours[hour]) hours[hour].count += 1;
+    (historySummary?.busiestHours || []).forEach((row) => {
+      if (hours[row.hour]) hours[row.hour].count = Number(row.count || 0);
     });
     const max = Math.max(...hours.map((hour) => hour.count), 1);
     return { hours, max, peak: hours.reduce((best, hour) => (hour.count > best.count ? hour : best), hours[0]) };
-  }, [historyRows]);
+  }, [historySummary]);
 
   const openWhatsApp = (phone?: string) => {
     const digits = String(phone || "").replace(/\D/g, "");
@@ -1083,6 +1130,11 @@ const ScreenRestaurantReservations = () => {
     ]);
   };
 
+  const setTableAvailability = async (deviceId: number, action: string) => {
+    await updateDeviceStatus(deviceId, action);
+    await loadReservationDevices();
+  };
+
   const runReservationAction = async (reservation: any, action: string, body: Record<string, any> = {}) => {
     setOpenMenuId(null);
     setActionLoading(true);
@@ -1094,6 +1146,21 @@ const ScreenRestaurantReservations = () => {
       const message = error?.response?.data?.error || error?.response?.data?.detail || "Failed to update reservation";
       toast.error(message);
       throw error;
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const deleteReservation = async (reservation: any) => {
+    setOpenMenuId(null);
+    if (!window.confirm(`Delete reservation for ${reservation.customerName}? This cannot be undone.`)) return;
+    setActionLoading(true);
+    try {
+      await axiosInstance.delete(`${getReservationBase(userRole)}/${reservation.id}/`);
+      toast.success("Reservation deleted");
+      await refreshReservationData();
+    } catch (error: any) {
+      toast.error(formatApiError(error?.response?.data, "Failed to delete reservation"));
     } finally {
       setActionLoading(false);
     }
@@ -1111,7 +1178,7 @@ const ScreenRestaurantReservations = () => {
   };
 
   const moveReservation = async (reservation: any) => {
-    const options = (allDevices || []).map((device: any) => `${device.id}: ${device.table_name || device.name}`).join("\n");
+    const options = reservationDevices.map((device: any) => `${device.id}: ${device.table_name || device.name}`).join("\n");
     const tableId = window.prompt(`Move to table ID:\n${options}`);
     if (!tableId) return;
     await runReservationAction(reservation, "move-table", { tableId });
@@ -1121,22 +1188,6 @@ const ScreenRestaurantReservations = () => {
     const reason = window.prompt("Cancellation reason", "Cancelled by staff");
     if (reason === null) return;
     await runReservationAction(reservation, "cancel", { reason });
-  };
-
-  const deleteReservation = async (reservation: any) => {
-    if (!window.confirm(`Delete the reservation for ${reservation.customerName}? This cannot be undone.`)) return;
-    setOpenMenuId(null);
-    setActionLoading(true);
-    try {
-      await axiosInstance.delete(`${getReservationBase(userRole)}/${reservation.id}/`);
-      setSelectedReservation(null);
-      toast.success("Reservation deleted");
-      await refreshReservationData();
-    } catch (error: any) {
-      toast.error(formatApiError(error?.response?.data, "Failed to delete reservation"));
-    } finally {
-      setActionLoading(false);
-    }
   };
 
   const editReservationTime = async (reservation: any) => {
@@ -1165,19 +1216,40 @@ const ScreenRestaurantReservations = () => {
     }
   };
 
-  const exportHistory = () => {
-    const rows = [
-      ["Guest", "Phone", "Date", "Guests", "Table", "Source", "Status"],
-      ...historyRows.map((row) => [row.customerName, row.cellNumber, row.reservationTime, row.guestNo, row.tableName, sourceConfig[row.sourceKey].label, statusConfig[row.statusKey].label]),
-    ];
-    const csv = rows.map((row) => row.map((cell) => `"${String(cell || "").replace(/"/g, '""')}"`).join(",")).join("\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `reservations-${normaliseDateInput(new Date())}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
+  const exportHistory = async () => {
+    try {
+      const exported: any[] = [];
+      let page = 1;
+      let hasNext = true;
+      while (hasNext) {
+        const params: Record<string, string | number> = { page, page_size: 200 };
+        if (debouncedHistorySearch) params.search = debouncedHistorySearch;
+        if (historyStatus !== "all") params.status = historyStatus;
+        if (historySource !== "all") params.source = historySource;
+        if (historyStart) params.start_date = historyStart;
+        if (historyEnd) params.end_date = historyEnd;
+        const response = await axiosInstance.get(`${getReservationBase(userRole)}/`, { params });
+        const payload = response.data;
+        const pageRows = Array.isArray(payload) ? payload : payload?.results || [];
+        exported.push(...pageRows);
+        hasNext = !Array.isArray(payload) && Boolean(payload?.next);
+        page += 1;
+      }
+      const rows = [
+        ["Guest", "Phone", "Date", "Guests", "Table", "Source", "Status"],
+        ...normalizeReservationRecords(exported, reservationDevices).map((row) => [row.customerName, row.cellNumber, row.reservationTime, row.guestNo, row.tableName, sourceConfig[row.sourceKey].label, statusConfig[row.statusKey].label]),
+      ];
+      const csv = rows.map((row) => row.map((cell) => `"${String(cell || "").replace(/"/g, '""')}"`).join(",")).join("\n");
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `reservations-${normaliseDateInput(new Date())}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error("Failed to export reservation history");
+    }
   };
 
   const filterPills: { key: StatusFilter; label: string; count: number }[] = [
@@ -1222,18 +1294,22 @@ const ScreenRestaurantReservations = () => {
       </div>
 
       <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-        <KpiCard label="Total Today" value={todaysReservations.length} color="bg-[#0055FE]" />
+        <KpiCard label="Total Today" value={counts.all} color="bg-[#0055FE]" />
         <KpiCard label="Confirmed" value={counts.confirmed} color="bg-blue-500" />
         <KpiCard label="Pending Approval" value={counts.pending} color="bg-amber-500" />
         <KpiCard label="Seated Now" value={counts.seated} color="bg-emerald-500" />
         <KpiCard label="WhatsApp Requests" value={counts.whatsapp} color="bg-[#25D366]" />
       </div>
 
-      <ReservationSettingsCard onLoaded={setReservationSettings} />
-      <Dialog360StatusCard settings={dialog360Settings} loading={dialog360Loading} onSaved={setDialog360Settings} />
+      {canManageReservations && (
+        <>
+          <ReservationSettingsCard onLoaded={setReservationSettings} />
+          <Dialog360StatusCard settings={dialog360Settings} loading={dialog360Loading} onSaved={setDialog360Settings} />
+        </>
+      )}
 
       <div className="mb-6">
-        <div className="inline-flex max-w-full rounded-xl bg-slate-100 p-1">
+        <div className="flex flex-wrap gap-1 sm:inline-flex max-w-full rounded-xl bg-slate-100 p-1">
           {[
             { key: "reservations" as TabKey, label: "Reservations", icon: CalendarCheck },
             { key: "tables" as TabKey, label: "Table Availability", icon: Table2 },
@@ -1414,7 +1490,9 @@ const ScreenRestaurantReservations = () => {
                               <GhostAction onClick={() => moveReservation(reservation)}><ArrowRightLeft className="mr-2 h-4 w-4 text-slate-500" strokeWidth={1.8} />Reassign Table</GhostAction>
                               <GhostAction danger onClick={() => cancelReservation(reservation)}><XCircle className="mr-2 h-4 w-4" strokeWidth={1.8} />Cancel Reservation</GhostAction>
                               <GhostAction danger onClick={() => runReservationAction(reservation, "no-show")}><UserX className="mr-2 h-4 w-4 text-rose-700" strokeWidth={1.8} />Mark No-Show</GhostAction>
-                              <GhostAction danger onClick={() => deleteReservation(reservation)}><Trash2 className="mr-2 h-4 w-4" strokeWidth={1.8} />Delete Reservation</GhostAction>
+                              {canManageReservations && (
+                                <GhostAction danger onClick={() => deleteReservation(reservation)}><Trash2 className="mr-2 h-4 w-4" strokeWidth={1.8} />Delete Reservation</GhostAction>
+                              )}
                             </div>
                           )}
                         </td>
@@ -1481,13 +1559,13 @@ const ScreenRestaurantReservations = () => {
                       <td className="px-4 py-3">
                         <div className="flex flex-wrap gap-2">
                           {String(device.action || "active") === "hold" ? (
-                            <button type="button" onClick={() => updateDeviceStatus(device.id, "active")} className="inline-flex h-8 items-center rounded-lg border border-emerald-200 px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50"><Unlock className="mr-1 h-3 w-3" strokeWidth={1.8} />Free</button>
+                            <button type="button" onClick={() => setTableAvailability(device.id, "active")} className="inline-flex h-8 items-center rounded-lg border border-emerald-200 px-2 text-xs font-medium text-emerald-700 hover:bg-emerald-50"><Unlock className="mr-1 h-3 w-3" strokeWidth={1.8} />Free</button>
                           ) : (
-                            <button type="button" onClick={() => updateDeviceStatus(device.id, "hold")} className="inline-flex h-8 items-center rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-600 hover:bg-slate-50"><Lock className="mr-1 h-3 w-3" strokeWidth={1.8} />Block</button>
+                            <button type="button" onClick={() => setTableAvailability(device.id, "hold")} className="inline-flex h-8 items-center rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-600 hover:bg-slate-50"><Lock className="mr-1 h-3 w-3" strokeWidth={1.8} />Block</button>
                           )}
                           <button type="button" onClick={() => next ? setSelectedReservation(next) : toast("No active booking for this table")} className="inline-flex h-8 items-center rounded-lg border border-blue-200 px-2 text-xs font-medium text-blue-700 hover:bg-blue-50"><Eye className="mr-1 h-3 w-3" strokeWidth={1.8} />View Booking</button>
                           <button type="button" onClick={() => next ? extendReservation(next) : toast("No active booking for this table")} className="inline-flex h-8 items-center rounded-lg border border-slate-200 px-2 text-xs font-medium text-slate-600 hover:bg-slate-50"><Timer className="mr-1 h-3 w-3" strokeWidth={1.8} />Extend</button>
-                          <button type="button" onClick={() => fetchAllDevices(1, "")} className="inline-flex h-8 items-center rounded-lg border border-blue-200 px-2 text-xs font-medium text-blue-700 hover:bg-blue-50"><RefreshCw className="mr-1 h-3 w-3" strokeWidth={1.8} />Refresh</button>
+                          <button type="button" onClick={loadReservationDevices} className="inline-flex h-8 items-center rounded-lg border border-blue-200 px-2 text-xs font-medium text-blue-700 hover:bg-blue-50"><RefreshCw className="mr-1 h-3 w-3" strokeWidth={1.8} />Refresh</button>
                         </div>
                       </td>
                     </tr>
@@ -1543,9 +1621,9 @@ const ScreenRestaurantReservations = () => {
               <table className="w-full text-left">
                 <thead className="border-b border-slate-100 bg-slate-50/60"><tr>{["Guest", "Date & Time", "Guests", "Table", "Duration", "Source", "Status", ""].map((heading) => <th key={heading} className="px-4 py-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">{heading}</th>)}</tr></thead>
                 <tbody>
-                  {historyLoading && normalizedHistoryReservations.length === 0 ? (
+                  {historyLoading && historyRows.length === 0 ? (
                     <tr><td colSpan={8} className="px-6 py-12 text-center text-sm text-slate-500">Loading reservation history...</td></tr>
-                  ) : historyError && normalizedHistoryReservations.length === 0 ? (
+                  ) : historyError && historyRows.length === 0 ? (
                     <tr><td colSpan={8} className="px-6 py-12 text-center text-sm text-red-600"><div className="flex flex-col items-center gap-2"><span>{historyError}</span><button type="button" onClick={() => setHistoryRefreshKey((value) => value + 1)} className="rounded-md border border-red-200 px-3 py-1 text-xs font-semibold hover:bg-red-50">Retry</button></div></td></tr>
                   ) : historyRows.length > 0 ? historyRows.map((reservation) => (
                     <Fragment key={reservation.id}>
@@ -1565,7 +1643,14 @@ const ScreenRestaurantReservations = () => {
                 </tbody>
               </table>
             </div>
-            <div className="border-t border-slate-100 px-4 py-3 text-right text-xs text-slate-400">{historyRows.length} of {normalizedHistoryReservations.length} reservations</div>
+            <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 text-xs text-slate-400">
+              <span>{historyRows.length} of {historyCount} reservations</span>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setHistoryPage((page) => Math.max(1, page - 1))} disabled={historyPage === 1} className="rounded-md border border-slate-200 px-2.5 py-1 text-slate-600 disabled:opacity-40">Previous</button>
+                <span>Page {historyPage}</span>
+                <button type="button" onClick={() => setHistoryPage((page) => page + 1)} disabled={historyPage * HISTORY_PAGE_SIZE >= historyCount} className="rounded-md border border-slate-200 px-2.5 py-1 text-slate-600 disabled:opacity-40">Next</button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1585,7 +1670,7 @@ const ScreenRestaurantReservations = () => {
                 <div className="mt-2 flex flex-wrap gap-2"><StatusBadge status={selectedReservation.statusKey} /><SourceBadge source={selectedReservation.sourceKey} /></div>
                 <button type="button" onClick={() => openWhatsApp(selectedReservation.cellNumber)} className="mt-3 inline-flex items-center rounded-lg bg-[#25D366] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1ea855]"><MessageCircle className="mr-1.5 h-3.5 w-3.5" strokeWidth={2} />Message on WhatsApp</button>
                 <button type="button" onClick={() => editReservationTime(selectedReservation)} className="ml-2 mt-3 inline-flex items-center rounded-lg border border-blue-200 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-50"><CalendarDays className="mr-1.5 h-3.5 w-3.5" strokeWidth={2} />Edit Date / Time</button>
-                <button type="button" disabled={actionLoading} onClick={() => deleteReservation(selectedReservation)} className="ml-2 mt-3 inline-flex items-center rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"><Trash2 className="mr-1.5 h-3.5 w-3.5" strokeWidth={2} />Delete Reservation</button>
+                {canManageReservations && <button type="button" disabled={actionLoading} onClick={() => deleteReservation(selectedReservation)} className="ml-2 mt-3 inline-flex items-center rounded-lg border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"><Trash2 className="mr-1.5 h-3.5 w-3.5" strokeWidth={2} />Delete Reservation</button>}
               </section>
 
               <section className="rounded-xl bg-slate-50 p-4">
@@ -1716,7 +1801,7 @@ const ScreenRestaurantReservations = () => {
                 <span className="mb-1 block text-xs font-medium text-slate-600">Table <span className="text-red-500">*</span></span>
                 <select required aria-required="true" value={createForm.tableId} onChange={(event) => updateCreateForm("tableId", event.target.value)} className="h-10 w-full rounded-lg border border-slate-200 px-3 text-sm outline-none focus:border-[#0055FE]">
                   <option value="">Select table</option>
-                  {(allDevices || []).map((device: any) => <option key={device.id} value={device.id}>{device.table_name || device.name || `Table ${device.id}`}</option>)}
+                  {reservationDevices.map((device: any) => <option key={device.id} value={device.id}>{device.table_name || device.name || `Table ${device.id}`} ({device.capacity || 0} seats)</option>)}
                 </select>
               </label>
               <label>

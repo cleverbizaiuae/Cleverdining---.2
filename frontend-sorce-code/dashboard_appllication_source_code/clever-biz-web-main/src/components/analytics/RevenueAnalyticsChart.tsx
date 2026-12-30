@@ -28,6 +28,8 @@ export const RevenueAnalyticsChart = ({ data, labels, orders, comparisonData, sh
     const safeLabels = (labels && labels.length > 0) ? labels : ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const safeRevenue = (data && data.length > 0) ? data : Array(safeLabels.length).fill(0);
     const safeOrders = (orders && orders.length > 0) ? orders : Array(safeLabels.length).fill(0);
+    // A line needs two points, so a single day would otherwise look empty.
+    const pointRadius = safeLabels.length === 1 ? 4 : 0;
     const currencyCode = getActiveRestaurantCurrency();
 
     const chartData = {
@@ -48,7 +50,7 @@ export const RevenueAnalyticsChart = ({ data, labels, orders, comparisonData, sh
                 },
                 fill: true,
                 tension: 0.4,
-                pointRadius: 0,
+                pointRadius,
                 pointHoverRadius: 6,
                 pointHoverBackgroundColor: '#0055FE',
                 pointHoverBorderColor: '#FFFFFF',
@@ -64,7 +66,7 @@ export const RevenueAnalyticsChart = ({ data, labels, orders, comparisonData, sh
                 borderWidth: 2,
                 borderDash: [0, 0], // Solid line
                 backgroundColor: 'transparent',
-                pointRadius: 0,
+                pointRadius,
                 pointHoverRadius: 6,
                 pointHoverBackgroundColor: '#8B5CF6',
                 pointHoverBorderColor: '#FFFFFF',
@@ -81,7 +83,7 @@ export const RevenueAnalyticsChart = ({ data, labels, orders, comparisonData, sh
                 borderWidth: 2,
                 borderDash: [5, 5],
                 backgroundColor: 'transparent',
-                pointRadius: 0,
+                pointRadius,
                 pointHoverRadius: 4,
                 tension: 0.4,
                 yAxisID: 'y',

@@ -3,15 +3,17 @@ from .models import User,ChefStaff,PasswordResetOTP,PasswordResetToken
 from rest_framework.generics import CreateAPIView
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from .serializers import RegisterSerializer,ChefStaffCreateSerializer,ChefStaffDetailSerializer,SendOTPSerializer, VerifyOTPSerializer, ResetPasswordSerializer,UserWithRestaurantSerializer,UserSerializer
+from .serializers import RegisterSerializer,ChefStaffCreateSerializer,ChefStaffDetailSerializer,SendOTPSerializer, VerifyOTPSerializer, UserWithRestaurantSerializer,UserSerializer
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
+from django.db import transaction
 from rest_framework import viewsets, permissions
 from rest_framework.exceptions import PermissionDenied, ValidationError, AuthenticationFailed
 from rest_framework import filters
 from rest_framework.decorators import action
-from .permissions import IsOwnerRole, IsOwnerChefOrStaff
+from .access import restaurant_ids_for_user
+from .permissions import IsOwnerRole, IsOwnerChefOrStaff, IsSuperAdmin
 from .pagination import ChefAndStaffPagination
 from django.core.mail import send_mail
 from asgiref.sync import async_to_sync
@@ -32,62 +34,6 @@ from .login_utils import find_user_for_login
 logger = logging.getLogger(__name__)
 
 import time
-
-class CreateSuperAdminView(APIView):
-    """
-    Emergency view to create/reset superadmin credentials on production
-    Usage: GET /api/create-admin-fix/
-    """
-    permission_classes = [AllowAny]
-
-    def get(self, request):
-        try:
-            username = 'admin'
-            email = 'admin@cleverbiz.ai'
-            password = 'password123'
-            
-            # Find potentially conflicting users
-            email_user = User.objects.filter(email=email).first()
-            username_user = User.objects.filter(username=username).first()
-            
-            target_user = None
-
-            if email_user:
-                # Prioritize the user that already has the correct email
-                target_user = email_user
-                
-                # If 'admin' username is taken by a DIFFERENT user, rename that user to free up the name
-                if username_user and username_user.id != email_user.id:
-                    old_name = username_user.username
-                    new_name = f"{old_name}_backup_{int(time.time())}"
-                    username_user.username = new_name
-                    username_user.save()
-                    logger.warning(f"Renamed conflicting user {old_name} to {new_name}")
-
-            elif username_user:
-                # No one has the email, but 'admin' username exists. Use that user.
-                target_user = username_user
-            
-            if target_user:
-                target_user.username = username
-                target_user.email = email
-                target_user.set_password(password)
-                target_user.is_superuser = True
-                target_user.is_staff = True
-                target_user.is_active = True
-                target_user.save()
-                return Response({
-                    "message": f"Admin exists (id={target_user.id}). Credentials updated. Conflicting users resolved.",
-                    "credentials": {"email": email, "password": password}
-                })
-            else:
-                User.objects.create_superuser(username=username, email=email, password=password)
-                return Response({
-                    "message": "Successfully created new Super Admin.",
-                    "credentials": {"email": email, "password": password}
-                })
-        except Exception as e:
-            return Response({"error": str(e)}, status=500)
 
 # Create your views here.
 
@@ -145,6 +91,9 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         token['user'] = {
             'id': user.id,
             'username': getattr(user, 'username', ''),
+            'first_name': getattr(user, 'first_name', ''),
+            'last_name': getattr(user, 'last_name', ''),
+            'display_name': user.get_full_name().strip() or getattr(user, 'username', ''),
             'email': getattr(user, 'email', ''),
             'role': getattr(user, 'role', ''),
             'restaurants_id': first_restaurant_id,
@@ -217,6 +166,9 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             user_data = {
                 'id': user.id,
                 'username': getattr(user, 'username', ''),
+                'first_name': getattr(user, 'first_name', ''),
+                'last_name': getattr(user, 'last_name', ''),
+                'display_name': user.get_full_name().strip() or getattr(user, 'username', ''),
                 'email': getattr(user, 'email', ''),
                 'role': getattr(user, 'role', ''),
                 'restaurants': [],
@@ -261,7 +213,7 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
             elif getattr(user, 'role', None) in ['staff', 'chef']:
                 try:
                     # Find accepted employment
-                    employment = ChefStaff.objects.filter(user=user, action='accepted').first()
+                    employment = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                     if employment and employment.restaurant:
                         restaurant = employment.restaurant
                         user_data['restaurants'] = [{
@@ -424,7 +376,7 @@ class LogoutApiView(APIView):
 
 
 class ChefStaffViewSet(viewsets.ModelViewSet):
-    permission_classes = [permissions.IsAuthenticated, IsOwnerChefOrStaff]
+    permission_classes = [permissions.IsAuthenticated, IsOwnerRole]
     serializer_class = ChefStaffCreateSerializer
     filter_backends = [filters.SearchFilter]
     search_fields = ['user__username']
@@ -436,13 +388,13 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
             role = getattr(user, 'role', None)
             
             if role == 'owner':
-                return ChefStaff.objects.filter(restaurant__owner=user)
-            elif role in ['chef', 'staff', 'manager']:
-                # Allow staff/chef to see members of their own restaurant
-                employment = ChefStaff.objects.filter(user=user, action='accepted').first()
-                if employment:
-                    return ChefStaff.objects.filter(restaurant=employment.restaurant)
-            return ChefStaff.objects.none()
+                team = ChefStaff.objects.filter(restaurant__owner=user)
+            elif role == 'manager':
+                employment = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
+                team = ChefStaff.objects.filter(restaurant=employment.restaurant) if employment else ChefStaff.objects.none()
+            else:
+                return ChefStaff.objects.none()
+            return team.exclude(user__role='bartender', restaurant__has_bar=False)
         except Exception as e:
             print(f"ChefStaffViewSet.get_queryset error: {e}")
             import traceback
@@ -469,6 +421,7 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
                 'results': []
             })
 
+    @transaction.atomic
     def perform_create(self, serializer):
         try:
             user = self.request.user
@@ -481,14 +434,15 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
                 else:
                     from restaurant.models import Restaurant
                     restaurant = Restaurant.objects.filter(owner=user).first()
-            elif role in ['chef', 'staff', 'manager']:
-                employment = ChefStaff.objects.filter(user=user, action='accepted').first()
+            elif role == 'manager':
+                employment = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if employment:
                     restaurant = employment.restaurant
             
             if not restaurant:
                 raise ValidationError("You do not have a valid restaurant association to add members.")
 
+            restaurant = type(restaurant).objects.select_for_update().get(pk=restaurant.pk)
             instance = serializer.save(restaurant=restaurant)
             logger.info(f"ChefStaff member created successfully: user={instance.user.username}, restaurant={instance.restaurant.id}")
             
@@ -514,6 +468,7 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
             logger.error(f"ChefStaffViewSet.perform_create error: {e}")
             raise ValidationError(f"Failed to create member: {str(e)}")
 
+    @transaction.atomic
     def perform_update(self, serializer):
         try:
             instance = self.get_object()
@@ -525,13 +480,19 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
             if role == 'owner' and instance.restaurant.owner == user:
                 can_update = True
             elif role in ['chef', 'staff', 'manager']:
-                employment = ChefStaff.objects.filter(user=user, action='accepted').first()
+                employment = ChefStaff.objects.filter(user=user).exclude(action='hold').first()
                 if employment and employment.restaurant == instance.restaurant:
                     can_update = True
                     
             if not can_update:
                 raise PermissionDenied("You do not have permission to update this record.")
                 
+            restaurant = type(instance.restaurant).objects.select_for_update().get(pk=instance.restaurant_id)
+            instance.refresh_from_db()
+            instance.restaurant = restaurant
+            serializer.instance = instance
+            if instance.user.role == 'bartender' and not restaurant.has_bar:
+                raise PermissionDenied('Bar is disabled for this restaurant.')
             serializer.save()
             logger.info(f"ChefStaff member updated successfully: id={instance.id}")
 
@@ -551,7 +512,7 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
                 )
             except Exception as ws_err:
                 logger.warning(f"WebSocket broadcast failed (chefstaff_updated): {ws_err}")
-        except PermissionDenied:
+        except (PermissionDenied, ValidationError):
             raise
         except Exception as e:
             logger.error(f"ChefStaffViewSet.perform_update error: {e}")
@@ -607,6 +568,15 @@ class ChefStaffViewSet(viewsets.ModelViewSet):
 
 
 
+def otp_reset_users():
+    """Accounts that may reset by one-time code.
+
+    A four-digit code can be guessed, so platform admins must use the emailed
+    reset link instead.
+    """
+    return User.objects.filter(is_superuser=False, is_staff=False)
+
+
 class SendOTPView(APIView):
     permission_classes = [AllowAny]
 
@@ -616,7 +586,7 @@ class SendOTPView(APIView):
 
         email = serializer.validated_data['email']
         try:
-            user = User.objects.get(email=email)
+            user = otp_reset_users().get(email=email)
         except User.DoesNotExist:
             return Response({"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND)
 
@@ -643,7 +613,7 @@ class VerifyOTPView(APIView):
         otp = serializer.validated_data['otp']
 
         try:
-            user = User.objects.get(email=email)
+            user = otp_reset_users().get(email=email)
             otp_obj = PasswordResetOTP.objects.filter(user=user, otp=otp, is_used=False).latest('created_at')
         except (User.DoesNotExist, PasswordResetOTP.DoesNotExist):
             return Response({"detail": "Invalid email or OTP."}, status=status.HTTP_400_BAD_REQUEST)
@@ -654,42 +624,38 @@ class VerifyOTPView(APIView):
 
 
 class ResetPasswordView(APIView):
+    """Retired: a verified code can't be tied to the person setting the password.
+
+    Passwords are reset with the emailed link (`ForgotPasswordView`).
+    """
     permission_classes = [AllowAny]
 
     def post(self, request):
-        serializer = ResetPasswordSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-
-        email = serializer.validated_data['email']
-        new_password = serializer.validated_data['new_password']
-
-        try:
-            user = User.objects.get(email=email)
-        except User.DoesNotExist:
-            return Response({"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND)
-
-        otp_exists = PasswordResetOTP.objects.filter(user=user, is_used=True).exists()
-        if not otp_exists:
-            return Response({"detail": "OTP not verified."}, status=status.HTTP_400_BAD_REQUEST)
-
-        user.set_password(new_password)
-        user.save()
-        PasswordResetOTP.objects.filter(user=user).delete()
-
-        return Response({"detail": "Password reset successfully."}, status=status.HTTP_200_OK)
+        return Response(
+            {"detail": "Please use Forgot password to get a reset link by email."},
+            status=status.HTTP_410_GONE,
+        )
 
 
 class UserInfoAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, user_id):
-        try:
-            user = User.objects.get(id=user_id)
-        except User.DoesNotExist:
+        user = User.objects.filter(id=user_id).first()
+        if not user or not self._may_view(request.user, user):
             raise NotFound(detail="User not found")
 
         serializer = UserSerializer(user)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @staticmethod
+    def _may_view(viewer, user):
+        """People can look up themselves; owners and managers can also look up their own team."""
+        if viewer.pk == user.pk or IsSuperAdmin.allows_user(viewer):
+            return True
+        if viewer.role not in {"owner", "manager"}:
+            return False
+        return ChefStaff.objects.filter(user=user, restaurant_id__in=restaurant_ids_for_user(viewer)).exists()
 
 
 class ProfileView(APIView):

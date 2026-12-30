@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 from datetime import timedelta
 from pathlib import Path
 import os
+import sys
 import environ
 from core.logging_config import get_logging_config
 # env = environ.Env()
@@ -473,6 +474,9 @@ else:
     EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
     DEFAULT_FROM_EMAIL = 'noreply@cleverdining.com'
 
+# Who hears about a failed daily stock check. Comma separated.
+INVENTORY_ALERT_EMAILS = env.list('INVENTORY_ALERT_EMAILS', default=[])
+
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # Logging configuration
@@ -490,6 +494,8 @@ STRIPE_WEBHOOK_SECRET=env('STRIPE_WEBHOOK_SECRET', default='')
 # LLM configuration. The model is used only for the final upsell judgment/copy
 # step; backend rules and response validation remain authoritative.
 OPENAI_API_KEY = env('OPENAI_API_KEY', default=None)
+# AI photos for recipes and materials. They stay off until OPENAI_API_KEY is set.
+OPENAI_IMAGE_MODEL = env('OPENAI_IMAGE_MODEL', default='gpt-image-2.5-flare')
 UPSELL_LLM_ENABLED = env.bool('UPSELL_LLM_ENABLED', default=True)
 UPSELL_LLM_PROVIDER = env('UPSELL_LLM_PROVIDER', default='openrouter').strip().lower()
 OPENROUTER_API_KEY = env('OPENROUTER_API_KEY', default='')
@@ -547,13 +553,18 @@ OLLAMA_UPSELL_MODEL = env('OLLAMA_UPSELL_MODEL', default='qwen3:4b-instruct')
 OLLAMA_UPSELL_TIMEOUT_SECONDS = env.float('OLLAMA_UPSELL_TIMEOUT_SECONDS', default=2.0)
 OLLAMA_KEEP_ALIVE = env('OLLAMA_KEEP_ALIVE', default='10m')
 # Database configuration - supports both SQLite (local) and PostgreSQL (Docker)
-USE_SQLITE = env.bool('USE_SQLITE', default=False)
+# Tests always use a throwaway local database, so a missing setting can never
+# point them at the live one.
+RUNNING_TESTS = 'test' in sys.argv[1:2]
+USE_SQLITE = RUNNING_TESTS or env.bool('USE_SQLITE', default=False)
 
 if USE_SQLITE:
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
+            'NAME': env('SQLITE_PATH', default=str(BASE_DIR / 'db.sqlite3')),
+            # Requests that write at the same time wait for each other instead of failing.
+            'OPTIONS': {'transaction_mode': 'IMMEDIATE', 'timeout': 20, 'init_command': 'PRAGMA journal_mode=WAL;'},
         }
     }
 else:

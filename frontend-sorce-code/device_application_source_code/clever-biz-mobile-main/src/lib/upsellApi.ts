@@ -194,8 +194,9 @@ const handleUpsellLogFailure = (error: unknown) => {
   const maybeError = error as { response?: { status?: number }; code?: string };
   const status = Number(maybeError?.response?.status || 0);
   // Temporary connectivity or validation failures must not silence every
-  // later analytics event in the customer session.
-  if (status === 404 || status === 405) {
+  // later analytics event in the customer session. Only pause when the server
+  // does not support logging or asks the app to slow down.
+  if (status === 404 || status === 405 || status === 429) {
     disableUpsellLoggingTemporarily();
   }
 };
@@ -327,14 +328,21 @@ export type UpsellSuggestionRequest = {
   stage?: string;
 };
 
-const getUpsellFetchLimit = (triggerPoint: UpsellTriggerPoint) =>
-  triggerPoint === "add_to_cart" ? 6 : 2;
+const getUpsellFetchLimit = (
+  triggerPoint: UpsellTriggerPoint,
+  requestedLimit?: number,
+) => {
+  const fallback = triggerPoint === "add_to_cart" ? 6 : 3;
+  const normalized = Number(requestedLimit);
+  if (!Number.isFinite(normalized)) return fallback;
+  return Math.max(1, Math.min(Math.floor(normalized), 6));
+};
 
 const getUpsellRequestKey = (params: UpsellSuggestionRequest) => {
   const restaurantId = Number(params.restaurantId || getSessionRestaurantId() || 0);
   return buildUpsellRequestKey({
     triggerPoint: params.triggerPoint,
-    limit: getUpsellFetchLimit(params.triggerPoint),
+    limit: getUpsellFetchLimit(params.triggerPoint, params.limit),
     sourceItemId: Number(params.sourceItemId || 0),
     restaurantId,
     cartItemIds: params.cartItemIds,
@@ -440,7 +448,7 @@ const fetchUpsellSuggestionsRemote = async (
   const commonParams = {
     trigger_point: params.triggerPoint,
     triggerPoint: params.triggerPoint,
-    limit: getUpsellFetchLimit(params.triggerPoint),
+    limit: getUpsellFetchLimit(params.triggerPoint, params.limit),
     restaurant_id: Number.isInteger(restaurantId) && restaurantId > 0 ? restaurantId : undefined,
     restaurantId: Number.isInteger(restaurantId) && restaurantId > 0 ? restaurantId : undefined,
     source_item_id: sourceItemId,
@@ -517,7 +525,7 @@ const fetchUpsellSuggestionsRemote = async (
     if (excludedItems.has(item.id)) return false;
     if (disabledItems.has(item.id)) return false;
     return true;
-  }).slice(0, getUpsellFetchLimit(params.triggerPoint)) as UpsellSuggestion[];
+  }).slice(0, getUpsellFetchLimit(params.triggerPoint, params.limit)) as UpsellSuggestion[];
 };
 
 export function fetchUpsellSuggestions(

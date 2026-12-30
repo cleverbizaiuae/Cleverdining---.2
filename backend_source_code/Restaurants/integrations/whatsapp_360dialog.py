@@ -21,7 +21,7 @@ from device.serializers import ReservationSerializer
 from device.reservation_services import (
     ReservationConflictError,
     available_slots,
-    create_for_available_table,
+    create_reservation_for_available_device,
     next_available_date,
     reschedule,
 )
@@ -30,7 +30,7 @@ from restaurant.models import Restaurant
 logger = logging.getLogger(__name__)
 
 DIALOG_360_MESSAGES_URL = "https://waba-v2.360dialog.io/messages"
-TERMINAL_RESERVATION_STATUSES = {"finished", "cancelled", "cancel", "no_show"}
+DIALOG_360_WEBHOOK_URL = "https://waba-v2.360dialog.io/v1/configs/webhook"
 YES_WORDS = {"yes", "y", "confirm", "confirmed", "ok", "okay", "book", "book it", "sure"}
 CANCEL_WORDS = {"cancel", "stop", "nevermind", "never mind", "no"}
 RESTART_WORDS = {"restart", "start over"}
@@ -54,6 +54,31 @@ class Dialog360Message:
     timestamp: str
     text: str
     raw: dict[str, Any]
+
+
+class Dialog360ConfigurationError(Exception):
+    pass
+
+
+def configure_360dialog_webhook(api_key: str, callback_url: str) -> None:
+    if not api_key:
+        raise Dialog360ConfigurationError("A 360dialog API key is required.")
+    if not callback_url.startswith("https://"):
+        raise Dialog360ConfigurationError("The 360dialog webhook must use HTTPS.")
+
+    try:
+        response = requests.post(
+            DIALOG_360_WEBHOOK_URL,
+            json={"url": callback_url},
+            headers={"D360-API-KEY": api_key, "Content-Type": "application/json"},
+            timeout=8,
+        )
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        logger.warning("360dialog webhook registration failed: %s", exc)
+        raise Dialog360ConfigurationError(
+            "360dialog rejected the webhook setup. Confirm the channel is active and the API key is valid."
+        ) from exc
 
 
 def _dig(data: dict[str, Any], *keys: str) -> Any:
@@ -253,19 +278,6 @@ def _plain_name(text: str) -> str | None:
     value = re.sub(r"[^A-Za-z .'-]", "", value).strip()
     if 2 <= len(value) <= 60 and any(char.isalpha() for char in value):
         return value.title()
-    return None
-
-
-def _find_available_table(restaurant: Restaurant, start: datetime, guests: int, duration_minutes: int = 90) -> Device | None:
-    end = start + timedelta(minutes=duration_minutes + 10)
-    tables = Device.objects.filter(restaurant=restaurant, action="active").order_by("id")
-    for table in tables:
-        conflict = Reservation.objects.filter(device=table).exclude(status__in=TERMINAL_RESERVATION_STATUSES).filter(
-            reservation_time__lt=end,
-            end_time__gt=start,
-        ).exists()
-        if not conflict:
-            return table
     return None
 
 
@@ -484,25 +496,29 @@ def _create_reservation_from_context(
     local_dt = datetime.combine(reservation_date, reservation_clock, tzinfo=tz)
     reservation_time = local_dt.astimezone(dt_timezone.utc)
     guests = int(context.get("guests") or 1)
-    reservation = create_for_available_table(
-        customer_name=str(context.get("customer_name") or message.sender_name or "Guest")[:255],
-        restaurant=restaurant,
-        guest_no=guests,
-        cell_number=message.sender_phone[:15],
-        source="whatsapp",
-        reservation_time=reservation_time,
-        duration_minutes=restaurant.reservation_duration_minutes,
-        buffer_minutes=0,
-        status="confirmed",
-        custom_request=str(context.get("special_request") or ""),
-        whatsapp_phone_number_id=message.phone_number_id or None,
-        whatsapp_chat_id=message.chat_id or None,
-        whatsapp_message_id=message.message_id or None,
-        raw_customer_text=str(context.get("raw_request") or message.text or ""),
-        ai_confidence="0.82",
-        missing_fields="",
+    reservation, created = create_reservation_for_available_device(
+        restaurant,
+        {
+            "customer_name": str(context.get("customer_name") or message.sender_name or "Guest")[:255],
+            "guest_no": guests,
+            "cell_number": message.sender_phone[:15],
+            "source": "whatsapp",
+            "reservation_time": reservation_time,
+            "duration_minutes": restaurant.reservation_duration_minutes,
+            "buffer_minutes": 0,
+            "status": "confirmed",
+            "custom_request": str(context.get("special_request") or ""),
+            "whatsapp_phone_number_id": message.phone_number_id or None,
+            "whatsapp_chat_id": message.chat_id or None,
+            "whatsapp_message_id": message.message_id or None,
+            "raw_customer_text": str(context.get("raw_request") or message.text or ""),
+            "ai_confidence": "0.82",
+            "missing_fields": "",
+        },
+        idempotency_key=f"360dialog:{restaurant.pk}:{message.message_id}" if message.message_id else None,
     )
-    _broadcast_reservation(reservation)
+    if created:
+        _broadcast_reservation(reservation)
     return reservation
 
 

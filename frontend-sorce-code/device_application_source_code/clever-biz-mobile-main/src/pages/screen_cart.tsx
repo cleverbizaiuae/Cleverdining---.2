@@ -1,3 +1,5 @@
+import { servedCourse } from "@/lib/servingTime";
+import { tableLabel } from "@/lib/tableLabel";
 import { useNavigate } from "react-router-dom";
 import { AlertCircle, ArrowRight, Banknote, Clock3, Coffee, CreditCard, MapPin, Minus, Plus, ShoppingCart, Trash2, UtensilsCrossed, X, Zap } from "lucide-react";
 import { useCart, type CartItem } from "../context/CartContext";
@@ -46,15 +48,14 @@ import {
   hasItemDiscount,
   toSafeNumber,
 } from "../utils/pricing";
+import { QrGuestContact } from "./QrGuestContact";
 import { shouldShowReviewOrderModal } from "./cart-review";
 import { getCustomerErrorMessage } from "../lib/customerErrorMessage";
 import { useOnlinePaymentAvailability } from "../hooks/useOnlinePaymentAvailability";
 import { getPreparationTimeLabel } from "../utils/preparationTime";
 import { shouldStartCheckoutAfterOrder } from "./cart-payment";
-
-const DRINK_CATS = ["c2"];
-const COFFEE_CATS = ["c6"];
-const DESSERT_CATS = ["c3"];
+import { cartLineKey } from "../context/cart-lines";
+import { AllergyCheckbox, LineRequest } from "../components/RequestFields";
 
 const DEFAULT_UPSELL_SETTINGS: UpsellSettingsSnapshot = {
   enabled: true,
@@ -113,6 +114,7 @@ const ScreenCart = () => {
   const [itemTimings, setItemTimings] = useState<Record<string, TimingValue>>({});
   const [paymentMethod, setPaymentMethod] = useState<"cash" | "card">("card");
   const [specialRequest, setSpecialRequest] = useState("");
+  const [requestIsAllergy, setRequestIsAllergy] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const cartShownSignatureRef = useRef("");
   const tableInfo = useMemo(() => getTableIdentity(), []);
@@ -126,13 +128,6 @@ const ScreenCart = () => {
       setPaymentMethod("cash");
     }
   }, [onlinePaymentAvailable, onlinePaymentLoading, paymentMethod]);
-
-  const getCategoryKey = (item: CartItem): string => {
-    if (Number.isInteger(item.category) && item.category > 0) {
-      return `c${item.category}`;
-    }
-    return String(item.category_name || "").trim().toLowerCase();
-  };
 
   const setTiming = (itemId: string, timing: TimingValue) => {
     setItemTimings((prev) => ({ ...prev, [itemId]: timing }));
@@ -190,7 +185,7 @@ const ScreenCart = () => {
     [validCartItems]
   );
   const cartMetrics = useMemo(() => summarizeCart(validCartItems), [validCartItems]);
-  const validCartItemIds = useMemo(() => validCartItems.map((item) => item.id), [validCartItems]);
+  const validCartItemIds = useMemo(() => [...new Set(validCartItems.map((item) => item.id))], [validCartItems]);
   const cartRestaurantId = useMemo(() => {
     const fromCart = validCartItems
       .map((item) => Number(item.restaurant || 0))
@@ -428,8 +423,15 @@ const ScreenCart = () => {
     ]);
   };
 
+  const orderSubmitLock = useRef(false);
   const handleOrderNow = async () => {
-    if (isSubmittingOrder) return;
+    if (orderSubmitLock.current) return;
+    const request = specialRequest.trim();
+    if (requestIsAllergy && !request) {
+      toast.error("Please describe the allergy, or untick \"This is an allergy\".");
+      return;
+    }
+    orderSubmitLock.current = true;
     setIsSubmittingOrder(true);
     try {
       const userInfo = localStorage.getItem("userInfo");
@@ -446,6 +448,9 @@ const ScreenCart = () => {
       const orderItems = validCartItems.map((item) => ({
         item: item.id,
         quantity: item.quantity,
+        notes: item.notes || "",
+        allergies: item.allergies || "",
+        allergy: Boolean(item.allergy),
       }));
 
       const guestSessionToken = localStorage.getItem("guest_session_token");
@@ -467,8 +472,9 @@ const ScreenCart = () => {
         .filter(Boolean)
         .join(" ");
 
-      const paymentTag = `[PAYMENT:${paymentMethod}]`;
-      const mergedNotes = [specialRequest.trim(), timingNotes, paymentTag].filter(Boolean).join(" ");
+      // Guests who pay after eating choose how to pay later, from their orders.
+      const paymentTag = payBeforeOrder ? `[PAYMENT:${paymentMethod}]` : "";
+      const mergedNotes = [requestIsAllergy ? "" : request, timingNotes, paymentTag].filter(Boolean).join(" ");
       const pendingUpsellAcceptances = getPendingUpsellAcceptances()
         .filter((acceptance) => validCartItemIds.includes(acceptance.item));
 
@@ -476,58 +482,30 @@ const ScreenCart = () => {
         restaurant,
         device,
         order_items: orderItems,
-        guest_session_token: guestSessionToken,
-        payment_method: paymentMethod,
+        ...(payBeforeOrder ? { payment_method: paymentMethod } : {}),
         upsell_session_id: getUpsellSessionId(),
         upsell_acceptances: pendingUpsellAcceptances,
       };
 
+      if (requestIsAllergy) orderData.allergies = request;
       if (mergedNotes) {
         orderData.notes = mergedNotes;
         orderData.special_request = mergedNotes;
       }
 
-      let response;
+      const draft = JSON.stringify(orderData);
+      const retryKey = `qr-order-request:${tableInfo.guestSessionId || guestSessionToken}`;
+      let saved: { draft: string; id: string } | null = null;
       try {
-        response = await axiosInstance.post(
-          `/api/customer/orders/?guest_token=${guestSessionToken}`,
-          orderData,
-          {
-            headers: {
-              "X-Guest-Session-Token": guestSessionToken,
-            },
-          }
-        );
-      } catch (postError: any) {
-        // Backward-compatible fallback for backends that still reject notes/special_request
-        const responseData = postError?.response?.data;
-        const isTimingFieldValidationError =
-          responseData &&
-          typeof responseData === "object" &&
-          ("notes" in responseData ||
-            "special_request" in responseData ||
-            JSON.stringify(responseData).toLowerCase().includes("unknown field"));
-        if (
-          mergedNotes &&
-          postError?.response?.status === 400 &&
-          isTimingFieldValidationError
-        ) {
-          const fallbackOrderData = { ...orderData };
-          delete fallbackOrderData.notes;
-          delete fallbackOrderData.special_request;
-          response = await axiosInstance.post(
-            `/api/customer/orders/?guest_token=${guestSessionToken}`,
-            fallbackOrderData,
-            {
-              headers: {
-                "X-Guest-Session-Token": guestSessionToken,
-              },
-            }
-          );
-        } else {
-          throw postError;
-        }
+        saved = JSON.parse(sessionStorage.getItem(retryKey) ?? "null");
+      } catch {
+        // An unreadable saved request is equivalent to a new draft.
       }
+      const requestId = saved?.draft === draft ? saved.id : crypto.randomUUID();
+      sessionStorage.setItem(retryKey, JSON.stringify({ draft, id: requestId }));
+      const response = await axiosInstance.post("/api/customer/orders/", { ...orderData, request_id: requestId });
+      if (!response.data?.id) throw new Error("The order was not confirmed. Retry to check its status.");
+      sessionStorage.removeItem(retryKey);
 
       const placedAt = new Date().toISOString();
       clearPendingUpsellAcceptances(
@@ -573,25 +551,6 @@ const ScreenCart = () => {
           : "Order placed successfully!"
       );
 
-      try {
-        const { getPlayerSession } = await import("../lib/playerSession");
-        const player = getPlayerSession();
-        if (player?.phone && player?.name && player.name !== "Guest") {
-          const points = Math.max(1, Math.floor(orderTotal));
-          await axiosInstance.post("/api/loyalty/earn", {
-            phone: player.phone,
-            name: player.name,
-            points,
-            orderId: response?.data?.id,
-            restaurantId: tableInfo.restaurantId,
-            amount: orderTotal,
-            description: `Order ${currencyCode} ${orderTotal.toFixed(0)} - ${points} pts earned`,
-          });
-        }
-      } catch {
-        // Loyalty is non-blocking. Order placement must never fail because points failed.
-      }
-
       // Close the populated review before clearing its backing cart data.
       // clearCart also waits for the server, so clearing first briefly rendered
       // the same modal a second time with no items and a zero total.
@@ -599,6 +558,7 @@ const ScreenCart = () => {
       await clearCart();
       setItemTimings({});
       setSpecialRequest("");
+      setRequestIsAllergy(false);
       setPaymentMethod("card");
       // Double check cleanup
       if (guestSessionToken) {
@@ -643,7 +603,7 @@ const ScreenCart = () => {
         if (shouldStartCardCheckout) {
           try {
             const checkoutResponse = await axiosInstance.post(
-              `/api/customer/create-checkout-session/${response.data.id}/?guest_token=${guestSessionToken}`,
+              `/api/customer/create-checkout-session/${response.data.id}/`,
               { provider: "card" },
               {
                 headers: {
@@ -681,11 +641,6 @@ const ScreenCart = () => {
         }
 
         navigate(`/dashboard/orders`);
-      } else {
-        // Fallback if ID is missing (should not happen with backend fix)
-        console.error("Order ID missing in response", response.data);
-        toast.error("Your order was received, but we could not open it. Please check My Orders.");
-        navigate("/dashboard/orders");
       }
     } catch (error: any) {
       console.error("Failed to place order:", error);
@@ -709,17 +664,9 @@ const ScreenCart = () => {
         return;
       }
 
-      // Check for "writable nested fields" error (Backend issue workaround)
-      if (rawErrorText.includes("writable nested fields")) {
-        toast.success("Order placed successfully!");
-        setShowReviewModal(false);
-        void clearCart();
-        navigate("/dashboard/orders");
-        return;
-      }
-
       toast.error(errorMessage);
     } finally {
+      orderSubmitLock.current = false;
       setIsSubmittingOrder(false);
     }
   };
@@ -728,7 +675,7 @@ const ScreenCart = () => {
     <div className="min-h-full bg-background text-foreground flex flex-col items-center pb-[160px]">
       <div className="w-full border-b border-border/30 bg-background/80 p-6 pb-4 shadow-sm shadow-black/20 backdrop-blur-md z-10">
         <h1 className="text-2xl font-black tracking-tight text-foreground">Your Order</h1>
-        <p className="text-sm text-muted-foreground mt-1">Table {tableNumber} · Check your items before ordering</p>
+        <p className="text-sm text-muted-foreground mt-1">{tableLabel(tableNumber)} · Check your items before ordering</p>
       </div>
       <div className="flex-1 flex flex-col gap-y-3 w-full max-w-2xl overflow-y-auto px-4 pt-4 pb-48">
         {validCartItems.length === 0 ? (
@@ -753,7 +700,7 @@ const ScreenCart = () => {
             {validCartItems.map((item) => (
               <motion.div
                 layout
-                key={item.id}
+                key={cartLineKey(item)}
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, x: -100 }}
@@ -761,16 +708,11 @@ const ScreenCart = () => {
                 className="bg-card rounded-2xl p-3 pr-4 shadow-[0_16px_36px_rgba(0,0,0,0.18)] border border-border"
               >
                 {(() => {
-                  const categoryKey = getCategoryKey(item);
-                  const categoryName = String(item.category_name || "").toLowerCase();
-                  const isDrink =
-                    DRINK_CATS.includes(categoryKey) ||
-                    (!COFFEE_CATS.includes(categoryKey) && /drink|beverage|juice|soda/.test(categoryName));
-                  const isCoffee =
-                    COFFEE_CATS.includes(categoryKey) || /coffee|espresso|latte|cappuccino/.test(categoryName);
-                  const isDessert =
-                    DESSERT_CATS.includes(categoryKey) || /dessert|sweet|cake|ice\s?cream/.test(categoryName);
-                  const needsTiming = isDrink || isCoffee || isDessert;
+                  const course = servedCourse(item.category_name);
+                  const isDrink = course === "drink";
+                  const isCoffee = course === "coffee";
+                  const isDessert = course === "dessert";
+                  const needsTiming = course !== null;
                   const itemTiming = itemTimings[String(item.id)];
                   const unitPrice = getEffectiveItemPrice(item);
                   const originalPrice = getOriginalItemPrice(item);
@@ -803,6 +745,7 @@ const ScreenCart = () => {
                         <div className="ml-4 flex-1 min-w-0 flex flex-col justify-between">
                           <div>
                             <h2 className="font-bold text-sm text-foreground leading-tight truncate">{item.item_name}</h2>
+                            <LineRequest line={item} />
                             <div className="mb-3">
                               <p className="text-primary font-bold text-sm">
                                 {currencyCode} {unitPrice.toFixed(2)}
@@ -816,7 +759,7 @@ const ScreenCart = () => {
                           </div>
                           <div className="flex items-center space-x-2">
                             <button
-                              onClick={() => decrementQuantity(item.id)}
+                              onClick={() => decrementQuantity(item)}
                               className="w-7 h-7 flex items-center justify-center bg-secondary hover:bg-white/10 rounded-full text-secondary-foreground transition-colors active:scale-90 duration-200"
                               aria-label={`Decrease ${item.item_name} quantity`}
                             >
@@ -824,7 +767,7 @@ const ScreenCart = () => {
                             </button>
                             <span className="text-sm font-semibold w-4 text-center text-foreground">{item.quantity}</span>
                             <button
-                              onClick={() => incrementQuantity(item.id)}
+                              onClick={() => incrementQuantity(item)}
                               className="w-7 h-7 flex items-center justify-center bg-primary hover:bg-primary/90 rounded-full text-primary-text transition-colors active:scale-90 duration-200"
                               aria-label={`Increase ${item.item_name} quantity`}
                             >
@@ -834,7 +777,7 @@ const ScreenCart = () => {
                         </div>
                         <button
                           className="ml-4 self-start text-muted-foreground hover:text-red-500 transition-colors"
-                          onClick={() => removeFromCart(item.id)}
+                          onClick={() => removeFromCart(item)}
                           aria-label={`Remove ${item.item_name}`}
                         >
                           <Trash2 className="w-4 h-4" strokeWidth={1.8} />
@@ -979,7 +922,7 @@ const ScreenCart = () => {
               <div>
                 <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Total Quantity</p>
                 <p className="font-bold text-lg text-foreground">
-                  {totalQuantity} Items
+                  {totalQuantity} {totalQuantity === 1 ? "Item" : "Items"}
                 </p>
               </div>
               <div className="text-right">
@@ -1028,13 +971,13 @@ const ScreenCart = () => {
               <div className="mt-2 flex items-center gap-2">
                 <span className="flex items-center gap-1 bg-secondary text-secondary-foreground text-xs font-semibold px-2.5 py-1 rounded-full">
                   <MapPin className="w-3 h-3" strokeWidth={1.8} />
-                  Table {tableNumber}
+                  {tableLabel(tableNumber)}
                 </span>
               </div>
             </div>
 
-            <div className="flex min-h-0 flex-col gap-2.5 overflow-hidden p-2.5 sm:p-3">
-              <div className="flex min-h-0 flex-col">
+            <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto p-2.5 sm:p-3">
+              <div className="flex shrink-0 flex-col">
                 <p className="mb-1.5 shrink-0 text-[10px] font-bold uppercase tracking-widest text-slate-400">
                   Your Order
                 </p>
@@ -1042,7 +985,7 @@ const ScreenCart = () => {
                   {validCartItems.map((item) => {
                     const preparationTimeLabel = getPreparationTimeLabel(item);
                     return (
-                      <div key={`review-${item.id}`} className="flex items-center gap-2.5 rounded-xl border border-border bg-secondary p-2">
+                      <div key={`review-${cartLineKey(item)}`} className="flex items-center gap-2.5 rounded-xl border border-border bg-secondary p-2">
                         <div className="h-10 w-10 shrink-0 overflow-hidden rounded-lg bg-background">
                           <OptimizedImage
                             src={item.image1}
@@ -1054,6 +997,7 @@ const ScreenCart = () => {
                         </div>
                         <div className="flex-1 min-w-0">
                           <p className="truncate text-[13px] font-semibold text-foreground">{item.item_name}</p>
+                          <LineRequest line={item} />
                           {preparationTimeLabel && (
                             <p className="mt-0.5 flex items-center gap-1 text-[10px] font-medium text-muted-foreground">
                               <Clock3 className="h-3 w-3" strokeWidth={1.8} />
@@ -1130,12 +1074,15 @@ const ScreenCart = () => {
                   Allergies & Special Requests
                 </div>
                 <textarea
+                  maxLength={2000}
                   placeholder="e.g. Nut allergy, Gluten free, Extra spicy..."
                   value={specialRequest}
                   onChange={(e) => setSpecialRequest(e.target.value)}
                   className="brand-secondary-outline h-12 w-full resize-none rounded-xl border bg-secondary p-2.5 text-sm text-foreground placeholder:text-muted-foreground focus-visible:ring-primary/20"
                 />
+                <AllergyCheckbox checked={requestIsAllergy} onChange={setRequestIsAllergy} />
               </div>
+              <QrGuestContact />
             </div>
 
             <div className="flex shrink-0 flex-col gap-1.5 border-t border-border bg-card p-2.5 sm:p-3">

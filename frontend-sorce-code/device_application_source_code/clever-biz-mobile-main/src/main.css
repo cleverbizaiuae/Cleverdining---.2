@@ -150,6 +150,30 @@ select {
   button {
     @apply cursor-pointer;
   }
+
+  @media (display-mode: standalone) {
+    html,
+    body,
+    #root {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      overscroll-behavior: none;
+    }
+
+    .customer-app-shell {
+      height: 100dvh;
+      overflow: hidden;
+    }
+
+    .customer-app-scroll,
+    .customer-menu-scroll {
+      overflow-y: auto;
+      overscroll-behavior: contain;
+    }
+  }
 }
 
 @layer components {

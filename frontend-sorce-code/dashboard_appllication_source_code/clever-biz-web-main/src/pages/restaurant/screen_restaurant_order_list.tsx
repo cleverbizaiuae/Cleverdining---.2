@@ -1,5 +1,9 @@
 import { useOwner } from "@/context/ownerContext";
 import { useRole } from "@/hooks/useRole";
+import { UnpaidOrderList } from "./InventoryOverview";
+import { StockDaySummary } from "./InventoryUi";
+import type { StockDay, UnpaidOrder } from "./inventory";
+import { errorText } from "./tableService";
 import { useCallback, useEffect, useState, useRef, useContext } from "react";
 import { WebSocketContext } from "@/hooks/WebSocketProvider";
 import { getStaffOrderFromViewState } from "@/hooks/staffServiceAlerts";
@@ -142,6 +146,13 @@ const isTerminalPaidOrder = (order: any) => {
   return info.isFullyPaid && ["delivered", "completed"].includes(info.fulfillmentStatus);
 };
 
+/** Keeps a status that staff cannot choose, such as "completed", from showing as "Pending". */
+const OtherStatusOption = ({ status }: { status: string }) => {
+  const value = status.toLowerCase();
+  if (["pending", "preparing", "served", "delivered", "cancelled"].includes(value)) return null;
+  return <option value={value} disabled>{value.replace(/_/g, " ")}</option>;
+};
+
 const ScreenRestaurantOrderList = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -190,6 +201,8 @@ const ScreenRestaurantOrderList = () => {
       response.type === 'order_created' ||
       response.type === 'cash_payment_alert' ||
       response.type === 'order_paid' ||
+      response.type === 'cash_payment_confirmed' ||
+      response.type === 'payment_status_update' ||
       response.type === 'order_updated' ||
       response.type === 'order_status_update' ||
       response.type === 'payment:created'
@@ -257,15 +270,20 @@ const ScreenRestaurantOrderList = () => {
     if (savedClosedDay) {
       setClosedDayDate(savedClosedDay);
     }
-    fetchGateways();
   }, []);
+
+  // Only people who can connect a payment account may read them.
+  const isManager = userRole === "owner" || userRole === "manager";
+  useEffect(() => {
+    if (isManager) void fetchGateways();
+  }, [isManager]);
 
   const fetchGateways = async () => {
     try {
       const { data } = await cachedGet("/api/payment-providers/enabled/", {}, { ttlMs: 30_000 });
       const list = Array.isArray(data) ? data : data.results || [];
       setAvailableGateways(list);
-      setConnectedGateways(list.filter((gw: any) => gw.credentialsConfigured || gw.is_active || gw.connectionStatus === "connected"));
+      setConnectedGateways(list.filter((gw: any) => gw.credentialsConfigured || gw.connectionStatus === "connected"));
     } catch (e) {
       console.warn("Failed to fetch provider framework gateways, falling back to legacy gateways", e);
       try {
@@ -320,6 +338,25 @@ const ScreenRestaurantOrderList = () => {
 
   // 2. Actions
   const [isClosingDay, setIsClosingDay] = useState(false);
+  // Orders that were never paid need a decision before the day can close, because stock depends on it.
+  const [closedStock, setClosedStock] = useState<StockDay | null>(null);
+  const [unpaid, setUnpaid] = useState<{ restaurantId: number; orders: UnpaidOrder[] } | null>(null);
+  const [savingUnpaid, setSavingUnpaid] = useState(false);
+  const chooseUnpaid = async (order: UnpaidOrder, choice: "served" | "never_cooked") => {
+    if (!unpaid || savingUnpaid) return;
+    setSavingUnpaid(true);
+    try {
+      await axiosInstance.post('/api/staff/inventory/unpaid-orders/', { source: order.source, orderId: order.orderId, choice },
+        { params: { restaurantId: unpaid.restaurantId } });
+      const orders = unpaid.orders.filter((row) => row !== order);
+      setUnpaid(orders.length ? { ...unpaid, orders } : null);
+      if (!orders.length) toast.success("Every unpaid order has a decision. You can close the day now.");
+    } catch (failure) {
+      toast.error(errorText(failure));
+    } finally {
+      setSavingUnpaid(false);
+    }
+  };
 
   const handleCloseDay = async () => {
     setIsClosingDay(true);
@@ -331,6 +368,7 @@ const ScreenRestaurantOrderList = () => {
       localStorage.setItem('closedDayDate', now);
       setClosedDayDate(now);
       setShowCloseDayConfirm(false);
+      setClosedStock(res.data.summary?.stock ?? null);
 
       // Refresh Orders
       fetchOrders(ordersCurrentPage, debouncedSearchQuery);
@@ -339,13 +377,15 @@ const ScreenRestaurantOrderList = () => {
       console.error(error);
       const errorMsg = error.response?.data?.error || "Failed to close day";
 
-      if (error.response?.data?.blocking_orders) {
+      if (error.response?.data?.unpaid_orders) {
+        setUnpaid({ restaurantId: error.response.data.restaurant_id, orders: error.response.data.unpaid_orders });
+      } else if (error.response?.data?.blocking_orders) {
         toast.error(
           <div>
             <p className="font-bold text-sm">Cannot Close Day</p>
             <p className="text-xs mt-1 mb-1">{errorMsg}</p>
             <ul className="list-disc pl-4 text-[10px] bg-red-50 p-2 rounded">
-              {error.response.data.blocking_orders.slice(0, 3).map((o: any) => <li key={o.id}>Table {o.device__table_name} - {o.status}</li>)}
+              {error.response.data.blocking_orders.slice(0, 3).map((o: any) => <li key={o.id}>Order #{o.id} · {o.device__table_name} · {o.status}</li>)}
               {error.response.data.blocking_orders.length > 3 && <li>...and more</li>}
             </ul>
           </div>
@@ -423,6 +463,8 @@ const ScreenRestaurantOrderList = () => {
     if (info.fulfillmentStatus === "cancelled") return "Cancelled";
     if (info.isFullyPaid) return "Paid";
     if (info.isPartial) return `${formatMoney(info.remaining)} left`;
+    if (info.status === "pending_cash") return "Collect cash";
+    if (order.payments?.some((payment: { status?: string }) => payment.status === "refunded")) return "Refunded";
     return order.payment_status || "Unpaid";
   };
   const selectedPaymentInfo = selectedOrder ? getPaymentInfo(selectedOrder) : null;
@@ -514,12 +556,12 @@ const ScreenRestaurantOrderList = () => {
         <div className="p-5 border-b border-slate-200 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <h2 className="text-base font-bold text-slate-900">List of Orders</h2>
           <div className="flex flex-wrap items-center gap-3 lg:justify-end">
-            <button
+            {isManager && <button
               onClick={() => setShowCloseDayConfirm(true)}
               className="h-9 px-4 bg-[#0055FE] hover:bg-[#0047D1] text-white text-xs font-medium rounded-lg flex items-center gap-2 transition-colors shadow-sm"
             >
               <Moon size={14} /> Close Day
-            </button>
+            </button>}
             {closedDayDate && (
               <button
                 onClick={() => {
@@ -534,7 +576,7 @@ const ScreenRestaurantOrderList = () => {
             )}
 
             {/* Payment Dropdown - Only for Owner/Manager */}
-            {(userRole === 'owner' || userRole === 'manager') && (
+            {isManager && (
               <>
                 <div className="relative" ref={dropdownRef}>
                   <button
@@ -593,7 +635,7 @@ const ScreenRestaurantOrderList = () => {
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900">Order #{order.id}</p>
                     <div className="mt-1 flex items-center gap-2">
-                      <p className="text-xs text-slate-500">Table {order.tableNo || "N/A"}</p>
+                      <p className="text-xs text-slate-500">{order.tableNo || "No table"}</p>
                       <WalkInPill
                         order={order}
                         updating={walkInUpdatingIds.has(order.id)}
@@ -632,7 +674,8 @@ const ScreenRestaurantOrderList = () => {
                     title={isTerminalPaidOrder(order) ? "Paid delivered orders are final" : "Update order status"}
                     className={`min-w-0 flex-1 rounded-lg bg-slate-50 px-3 py-2 text-xs font-semibold uppercase outline-none disabled:cursor-not-allowed disabled:opacity-60 ${getStatusColor(order.status)}`}
                   >
-                    <option value="pending" className="text-yellow-600">Pending</option>
+                    <OtherStatusOption status={order.status} />
+<option value="pending" className="text-yellow-600">Pending</option>
                     <option value="preparing" className="text-orange-600">Preparing</option>
                     <option value="served" className="text-green-600">Ready (Served)</option>
                     <option value="delivered" className="text-green-700">Delivered</option>
@@ -707,7 +750,8 @@ const ScreenRestaurantOrderList = () => {
                         title={isTerminalPaidOrder(order) ? "Paid delivered orders are final" : "Update order status"}
                         className={`text-xs font-semibold uppercase bg-slate-50 border-none outline-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${getStatusColor(order.status)}`}
                       >
-                        <option value="pending" className="text-yellow-600">Pending</option>
+                        <OtherStatusOption status={order.status} />
+<option value="pending" className="text-yellow-600">Pending</option>
                         <option value="preparing" className="text-orange-600">Preparing</option>
                         <option value="served" className="text-green-600">Ready (Served)</option>
                         <option value="delivered" className="text-green-700">Delivered</option>
@@ -780,31 +824,47 @@ const ScreenRestaurantOrderList = () => {
       {/* CLOSE DAY CONFIRMATION MODAL */}
       {showCloseDayConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-xl shadow-xl w-full max-w-sm p-6">
-            <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-4">
+          <div className={`bg-white rounded-xl shadow-xl w-full p-6 ${unpaid ? "max-w-2xl" : "max-w-sm"}`}>
+            {unpaid && <div className="mb-4">
+              <h3 className="mb-1 text-base font-semibold text-slate-900">Unpaid orders need a decision</h3>
+              <p className="mb-4 text-sm text-slate-600">Choose whether each order was served or never cooked. Served orders are written off and taken out of stock. Your choice closes the order and cannot be undone.</p>
+              <div className="max-h-[50dvh] overflow-y-auto pr-1"><UnpaidOrderList orders={unpaid.orders} busy={savingUnpaid} onChoose={chooseUnpaid} /></div>
+            </div>}
+            <div className={`bg-amber-50 border border-amber-200 rounded-lg p-4 mb-4 ${unpaid ? "hidden" : ""}`}>
               <h3 className="text-amber-800 font-bold mb-1">Close Day?</h3>
               <p className="text-amber-700 text-xs leading-relaxed">
                 Are you sure you want to close the day? This will clear the order list and prepare you for a fresh start for the new day. All current orders will be archived and removed from view.
               </p>
             </div>
             <p className="text-slate-500 text-xs mb-6 text-center">
-              This action cannot be undone locally.
+              This cannot be undone.
             </p>
             <div className="flex gap-3">
               <button
-                onClick={() => setShowCloseDayConfirm(false)}
+                onClick={() => { setShowCloseDayConfirm(false); setUnpaid(null); }}
                 className="flex-1 h-9 border border-slate-200 rounded-lg text-sm text-slate-600 font-medium hover:bg-slate-50"
               >
                 Cancel
               </button>
               <button
                 onClick={handleCloseDay}
-                disabled={isClosingDay}
+                disabled={isClosingDay || Boolean(unpaid)}
                 className="flex-1 h-9 bg-[#0055FE] hover:bg-[#0047D1] rounded-lg text-sm text-white font-medium shadow-lg shadow-blue-500/20 flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {isClosingDay ? 'Closing...' : 'Confirm'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {closedStock && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="dialog" aria-modal="true" aria-label="Stock summary">
+          <div className="w-full max-w-md rounded-[6px] border border-slate-200 bg-white p-6">
+            <h3 className="text-base font-semibold text-slate-900">Stock summary for the day</h3>
+            <p className="mb-3 mt-1 text-sm text-slate-600">The day is closed. This is what it did to your stock.</p>
+            <StockDaySummary day={closedStock} currency={getActiveRestaurantCurrency()} />
+            <button type="button" onClick={() => setClosedStock(null)} className="mt-5 h-9 w-full rounded-[6px] bg-[#0055FE] text-sm font-medium text-white hover:bg-[#0047D1]">Done</button>
           </div>
         </div>
       )}
@@ -890,6 +950,8 @@ const ScreenRestaurantOrderList = () => {
                         <p className="text-sm font-medium text-slate-900 line-clamp-1">{item.item_name || "Item"}</p>
                         {/* Handle both cases for price/qty location if structure varies */}
                         <p className="text-xs text-slate-500">Qty: {item.quantity}</p>
+                        {(item.allergies || item.allergy) && <p className="text-xs text-red-600"><strong>{item.allergies ? "Allergy:" : "Allergy flagged"}</strong> {item.allergies}</p>}
+                        {item.notes && <p className="text-xs text-slate-600">Note: {item.notes}</p>}
                       </div>
                       <p className="text-sm font-semibold text-[#0055FE]">{currencyCode} {item.price}</p>
                     </div>
@@ -912,6 +974,9 @@ const ScreenRestaurantOrderList = () => {
                 </div>
               )}
 
+              {selectedOrder.allergies && (
+                <p className="mt-4 text-sm text-red-600"><strong>Allergy:</strong> {selectedOrder.allergies}</p>
+              )}
               {/* Notes */}
               {visibleNotes && (
                 <div className="mt-4 bg-yellow-50 border border-yellow-100 p-3 rounded-lg">
@@ -927,7 +992,7 @@ const ScreenRestaurantOrderList = () => {
                   <div className="flex justify-between text-xs">
                     <span className="text-slate-500">Status</span>
                     <span className={`font-bold uppercase ${selectedPaymentInfo?.isFullyPaid ? 'text-green-600' : selectedPaymentInfo?.isPartial ? 'text-amber-600' : 'text-red-500'}`}>
-                      {selectedPaymentInfo?.fulfillmentStatus === "cancelled" ? "Cancelled" : selectedPaymentInfo?.isFullyPaid ? "Paid" : selectedPaymentInfo?.isPartial ? "Partially Paid" : selectedOrder.payment_status || "Unpaid"}
+                      {selectedPaymentInfo?.fulfillmentStatus === "cancelled" ? "Cancelled" : selectedPaymentInfo?.isFullyPaid ? "Paid" : selectedPaymentInfo?.isPartial ? "Partially Paid" : paymentBadgeLabel(selectedOrder)}
                     </span>
                   </div>
                   {selectedPaymentInfo && (

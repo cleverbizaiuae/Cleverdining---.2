@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional, Sequence
 
-from django.db import close_old_connections
+from django.db import close_old_connections, connection
 from django.utils import timezone
 
 from item.models import Item
@@ -33,6 +33,12 @@ EMPTY_SESSION_SIGNALS = {
     "declined_item_ids": [],
     "excluded_item_ids": [],
 }
+
+
+def _refresh_connections():
+    # Synchronous callers may own an active transaction. Only recycle worker connections.
+    if not connection.in_atomic_block:
+        close_old_connections()
 
 
 def build_precomputed_source_context(
@@ -76,7 +82,7 @@ def precompute_source_item_upsell(
     force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """Store an LLM judgment before the customer reaches an upsell surface."""
-    close_old_connections()
+    _refresh_connections()
     try:
         restaurant = Restaurant.objects.filter(id=restaurant_id).first()
         if not restaurant:
@@ -141,7 +147,7 @@ def precompute_source_item_upsell(
         )
         return {"status": "error", "source_item_id": source_item_id}
     finally:
-        close_old_connections()
+        _refresh_connections()
 
 
 def precompute_source_item_upsell_batch(
@@ -151,7 +157,7 @@ def precompute_source_item_upsell_batch(
     force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """Persist LLM judgments for several source items with one provider request."""
-    close_old_connections()
+    _refresh_connections()
     try:
         restaurant = Restaurant.objects.filter(id=restaurant_id).first()
         if not restaurant:
@@ -267,4 +273,4 @@ def precompute_source_item_upsell_batch(
             for item_id in source_item_ids
         ]}
     finally:
-        close_old_connections()
+        _refresh_connections()

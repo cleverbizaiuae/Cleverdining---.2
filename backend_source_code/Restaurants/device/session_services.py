@@ -10,6 +10,8 @@ from .models import Device, GuestSession
 # missed minutes gives mobile browsers enough tolerance for throttled timers,
 # while releasing an abandoned table quickly enough for restaurant staff.
 SESSION_INACTIVITY_TIMEOUT = timedelta(minutes=5)
+# Hard limit for one visit, renewed by each heartbeat.
+GUEST_SESSION_LIFETIME = timedelta(hours=24)
 ACTIVE_ORDER_STATUSES = (
     "awaiting_payment",
     "pending",
@@ -20,20 +22,30 @@ ACTIVE_ORDER_STATUSES = (
 )
 
 
-def expire_inactive_guest_sessions(restaurant_ids=None, at=None):
-    """Close idle browser sessions while preserving sessions with live orders."""
+def _live_orders():
+    """Orders that keep a table open: in progress, or delivered but not yet paid."""
     from order.models import Order
 
+    return Order.objects.filter(
+        Q(status__in=ACTIVE_ORDER_STATUSES) | (Q(status="delivered") & ~Q(payment_status="paid"))
+    )
+
+
+def session_has_active_order(session_id):
+    return _live_orders().filter(guest_session_id=session_id).exists()
+
+
+def expire_inactive_guest_sessions(restaurant_ids=None, at=None, device=None):
+    """Close idle browser sessions while preserving sessions with live orders."""
     current = at or timezone.now()
     cutoff = current - SESSION_INACTIVITY_TIMEOUT
     queryset = GuestSession.objects.filter(is_active=True)
     if restaurant_ids:
         queryset = queryset.filter(device__restaurant_id__in=restaurant_ids)
+    if device is not None:
+        queryset = queryset.filter(device=device)
 
-    live_order = Order.objects.filter(
-        guest_session_id=OuterRef("pk"),
-        status__in=ACTIVE_ORDER_STATUSES,
-    )
+    live_order = _live_orders().filter(guest_session_id=OuterRef("pk"))
     stale_ids = list(
         queryset.annotate(has_live_order=Exists(live_order))
         .filter(has_live_order=False)

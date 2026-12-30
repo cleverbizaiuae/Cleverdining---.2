@@ -277,7 +277,7 @@ export default function PaymentGatewayModal({ open, onClose, provider, onSuccess
 
             {record?.connectionStatus && (
               <div className="rounded-xl bg-slate-50 border border-slate-100 p-3 text-xs text-slate-600">
-                Status: <span className="font-semibold text-slate-900">{record.connectionStatus}</span>
+                Status: <span className="font-semibold text-slate-900">{record.connectionStatus.replace(/_/g, " ")}</span>
                 {record.lastValidationAt ? <span> · Last validation: {new Date(record.lastValidationAt).toLocaleString()}</span> : null}
               </div>
             )}

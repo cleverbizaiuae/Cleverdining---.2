@@ -16,7 +16,10 @@ class IsSuperAdmin(BasePermission):
     """
 
     def has_permission(self, request, view):
-        user = request.user
+        return self.allows_user(request.user)
+
+    @staticmethod
+    def allows_user(user):
         return (
             hasattr(user, "is_authenticated")
             and user.is_authenticated
@@ -124,7 +127,7 @@ class IsOwnerORStaff(BasePermission):
     def has_permission(self, request, view):
         role = getattr(request.user, 'role', None)
         return hasattr(request.user, 'is_authenticated') and request.user.is_authenticated and (
-            role == 'staff' or role == 'owner'
+            role in ('staff', 'manager', 'owner')
         )
     
 

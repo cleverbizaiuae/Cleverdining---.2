@@ -30,7 +30,7 @@ def ensure_order_notes_column() -> bool:
             columns = {col.name for col in description}
             missing = [
                 field_name
-                for field_name in ["notes", "amount_paid", "is_walk_in"]
+                for field_name in ["notes", "amount_paid", "is_walk_in", "allergies"]
                 if field_name not in columns
             ]
             if not missing:

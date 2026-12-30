@@ -1,5 +1,8 @@
 import { Fragment, useEffect, useState, useCallback, useContext, useMemo, useRef } from "react";
-import { useOwner } from "@/context/ownerContext";
+import { useOwner, type MenuSection } from "@/context/ownerContext";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { Link, useLocation } from "react-router";
+import { Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react";
 import { useRole } from "@/hooks/useRole";
 import axiosInstance from "@/lib/axios";
 import { cachedGet, invalidateApiCache } from "@/lib/requestCache";
@@ -18,12 +21,16 @@ import {
   LayoutGrid,
   FolderPlus,
   Layers,
+  Ellipsis,
   Pencil,
   Trash2,
   X,
   Upload,
+  Image as ImageIcon,
   Lock,
-  Video
+  Video,
+  BookOpen,
+  ChefHat
 } from "lucide-react";
 import type { ChartOptions, ScriptableContext } from "chart.js";
 import { Line } from "react-chartjs-2";
@@ -31,6 +38,10 @@ import { RevenueAnalyticsChart } from "@/components/analytics/RevenueAnalyticsCh
 import { TimeRangeToggle } from "@/components/analytics/TimeRangeToggle";
 import { useRestaurantContext } from "@/lib/useRestaurantContext";
 import { OptimizedImage } from "@/components/OptimizedImage";
+import { getStaffLoginPath, STAFF_LOGIN_PATHS } from "@/lib/auth";
+import type { FoodItem } from "@/types";
+import TableServiceItemEditor from "./TableServiceItemEditor";
+import { getInventory, inventoryKey, inventoryPath, moneyText, useInventoryFeature, useInventoryScope, type ItemLink, type Overview } from "./inventory";
 
 
 
@@ -136,10 +147,10 @@ const MoveButtons = ({
 // 1. METRIC CARDS
 // Spec: Left: Title (slate-500), Value (slate-900), Change (green/red). Right: subtle line icon.
 const MetricCard = ({ title, value, subtext, icon: Icon, trend, isPositive = true }: any) => (
-  <div className="flex items-start justify-between rounded-lg border border-slate-200 bg-white p-5">
+  <div className="flex items-start justify-between rounded-lg border border-slate-200 bg-white p-3 sm:p-5">
     <div className="min-w-0 flex-1">
       <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{title}</p>
-      <div className="mt-1 text-2xl font-semibold leading-none text-slate-900">{value}</div>
+      <div className="mt-1 break-words text-xl sm:text-2xl font-semibold leading-tight text-slate-900">{value}</div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
         {trend && (
           <span className={`inline-flex items-center text-xs font-medium ${isPositive ? 'text-green-600' : 'text-red-600'}`}>
@@ -150,7 +161,7 @@ const MetricCard = ({ title, value, subtext, icon: Icon, trend, isPositive = tru
         <span className="text-xs text-slate-400">{subtext}</span>
       </div>
     </div>
-    <Icon className="h-5 w-5 flex-shrink-0 text-slate-300" strokeWidth={1.8} />
+    <Icon className="hidden h-5 w-5 shrink-0 text-slate-300 sm:block" strokeWidth={1.8} />
   </div>
 );
 
@@ -261,6 +272,11 @@ const normalizeReservationAnalytics = (payload: any, fallback: ReservationChartP
       walkIns: toNumber(row?.walkIns ?? row?.walk_ins),
     };
   });
+};
+
+const emptyQrItem = {
+  item_name: "", price: "", description: "", category: "", sub_category: "", discount_percentage: "",
+  availability: true, image1: null as File | null, video: null as File | null,
 };
 
 const ImageUploaderWithAI = ({ label, currentImage, existingImageUrl, onImageSelected }: any) => {
@@ -494,7 +510,10 @@ const ReservationsAnalyticsChart = ({ data }: { data: ReservationChartPoint[] })
 
 
 const ScreenRestaurantDashboard = () => {
-  const { fmt, restaurantId } = useRestaurantContext();
+  const { fmt, restaurantId, currency } = useRestaurantContext();
+  const { pathname } = useLocation();
+  const defaultPortal = pathname === "/manageradmindashboard" ? STAFF_LOGIN_PATHS["table-service"] : STAFF_LOGIN_PATHS.qr;
+  const tableService = getStaffLoginPath(defaultPortal).startsWith(STAFF_LOGIN_PATHS["table-service"]);
   const {
     foodItems,
     deviceStats,
@@ -526,6 +545,33 @@ const ScreenRestaurantDashboard = () => {
 
   const { userRole, isLoading } = useRole();
   const { response } = useContext(WebSocketContext);
+  const canManageMenu = userRole === "owner" || userRole === "manager";
+  const stockPortal = tableService ? "ts" : "qr";
+  const { scope: stockScope } = useInventoryScope(stockPortal);
+  const stockFeature = useInventoryFeature(stockScope, canManageMenu);
+  const hasStock = canManageMenu && stockFeature.data?.enabled === true;
+  const inventoryUrl = inventoryPath(stockPortal, userRole);
+  const { data: stock } = useQuery({
+    queryKey: [...inventoryKey(stockScope), "overview"], queryFn: ({ signal }) => getInventory<Overview>(stockScope, "overview", signal),
+    enabled: hasStock, staleTime: 60000, refetchInterval: 60000, retry: false,
+  });
+  const { data: recipeLinks } = useQuery({
+    queryKey: [...inventoryKey(stockScope), "untracked-items"], queryFn: ({ signal }) => getInventory<ItemLink[]>(stockScope, "untracked-items", signal),
+    enabled: hasStock, staleTime: 60000, retry: false,
+  });
+  const needsRecipe = useMemo(() => new Set(recipeLinks?.filter((item) => !item.linked && item.tracked).map((item) => item.id)), [recipeLinks]);
+  const { data: restaurantSettings } = useQuery<{ has_bar?: boolean; ordering_mode?: string; service_stations?: { id: string; label: string }[] }>({
+    queryKey: ["restaurant-catalog-settings", restaurantId, userRole],
+    enabled: canManageMenu && !isLoading,
+    queryFn: async () => {
+      const result = await axiosInstance.get("/owners/restaurant-settings/", {
+        params: { restaurant_id: restaurantId },
+      });
+      return result.data;
+    },
+    refetchInterval: 30_000,
+  });
+  const hasBar = canManageMenu && restaurantSettings?.has_bar === true && (!tableService || Boolean(restaurantSettings.service_stations?.length));
 
   // State
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState("");
@@ -571,7 +617,8 @@ const ScreenRestaurantDashboard = () => {
 
   // Add Item State
   const [showAddItem, setShowAddItem] = useState(false);
-  const [itemFormData, setItemFormData] = useState({ item_name: "", price: "", description: "", category: "", sub_category: "", discount_percentage: "" as string | number, image1: null as File | null, video: null as File | null });
+  const [selectedMenuSection, setSelectedMenuSection] = useState<MenuSection>("menu");
+  const [itemFormData, setItemFormData] = useState(emptyQrItem);
   const [menuCategoryFilter, setMenuCategoryFilter] = useState("all");
   const [menuSubCategoryFilter, setMenuSubCategoryFilter] = useState("all");
   const [collapsedMenuCategories, setCollapsedMenuCategories] = useState<Set<string>>(() => new Set());
@@ -808,12 +855,32 @@ const ScreenRestaurantDashboard = () => {
   ]);
 
   // Edit/Delete State
-  const [editingItem, setEditingItem] = useState<any>(null);
+  const [editingItem, setEditingItem] = useState<FoodItem | null>(null);
   const [itemToDelete, setItemToDelete] = useState<any>(null);
   const [showDeleteItem, setShowDeleteItem] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isCategorySubmitting, setIsCategorySubmitting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const menuSection = hasBar ? selectedMenuSection : "menu";
+  const soldOutMutation = useMutation({
+    mutationFn: (item: FoodItem) => axiosInstance.patch(`/owners/items/${item.id}/sold-out/`, {
+      soldOut: !item.sold_out_today,
+    }, { params: { restaurant_id: restaurantId } }),
+    onSuccess: async () => {
+      invalidateApiCache("items");
+      await fetchFoodItems(1, debouncedSearchQuery, 1000);
+    },
+    onError: () => toast.error("Could not update sold-out status."),
+  });
+
+  useEffect(() => {
+    if (restaurantSettings?.has_bar === undefined) return;
+    if (!restaurantSettings.has_bar) setSelectedMenuSection("menu");
+    invalidateApiCache("categories");
+    invalidateApiCache("items");
+    void fetchCategories();
+    void fetchSubCategories();
+  }, [restaurantSettings?.has_bar, fetchCategories, fetchSubCategories]);
 
   // Handlers
   useEffect(() => {
@@ -828,26 +895,33 @@ const ScreenRestaurantDashboard = () => {
       isInitialMenuFetch ? 500 : 0,
     );
     return () => window.clearTimeout(timer);
-  }, [debouncedSearchQuery, fetchFoodItems]);
+  }, [debouncedSearchQuery, fetchFoodItems, restaurantSettings?.has_bar]);
 
-  const topLevelCategories = useMemo(
-    () => categories
-      .filter((category) => category.parent_category == null)
+  const sectionItems = useMemo(() => foodItems.filter((item) => {
+    if (tableService) return (hasBar && item.station_id === "bar" ? "bar" : "menu") === menuSection;
+    return (item.menu_section ?? "menu") === menuSection;
+  }), [foodItems, hasBar, menuSection, tableService]);
+
+  const topLevelCategories = useMemo(() => {
+    const categoriesWithItems = new Set(sectionItems.map((item) => String(item.category_id)));
+    return categories
+      .filter((category) => category.parent_category == null && (
+        (category.menu_section ?? "menu") === menuSection || (tableService && categoriesWithItems.has(String(category.id)))
+      ))
       .sort((left, right) =>
         (left.display_order ?? left.id) - (right.display_order ?? right.id)
-      ),
-    [categories],
-  );
+      );
+  }, [categories, menuSection, sectionItems, tableService]);
 
-  const orderedSubCategories = useMemo(
-    () => [...subCategories].sort((left, right) => {
+  const orderedSubCategories = useMemo(() => {
+    const sectionCategoryIds = new Set(topLevelCategories.map((category) => category.id));
+    return subCategories.filter((category) => sectionCategoryIds.has(Number(category.parent_category))).sort((left, right) => {
       if (left.parent_category !== right.parent_category) {
         return left.parent_category - right.parent_category;
       }
       return (left.display_order ?? left.id) - (right.display_order ?? right.id);
-    }),
-    [subCategories],
-  );
+    });
+  }, [subCategories, topLevelCategories]);
 
   const selectedCategorySubCategories = useMemo(
     () => menuCategoryFilter === "all"
@@ -859,7 +933,7 @@ const ScreenRestaurantDashboard = () => {
   );
 
   const filteredMenuItems = useMemo(
-    () => foodItems.filter((item: any) => {
+    () => sectionItems.filter((item) => {
       if (
         menuCategoryFilter !== "all" &&
         String(item.category_id ?? item.category) !== menuCategoryFilter
@@ -874,7 +948,7 @@ const ScreenRestaurantDashboard = () => {
       }
       return true;
     }),
-    [foodItems, menuCategoryFilter, menuSubCategoryFilter],
+    [sectionItems, menuCategoryFilter, menuSubCategoryFilter],
   );
 
   const groupedFilteredMenuItems = useMemo(() => {
@@ -919,11 +993,11 @@ const ScreenRestaurantDashboard = () => {
   }, [menuSubCategoryFilter, selectedCategorySubCategories]);
 
   const categoryItemCount = (categoryId: number) =>
-    foodItems.filter((item: any) => String(item.category_id ?? item.category) === String(categoryId)).length;
+    sectionItems.filter((item) => String(item.category_id ?? item.category) === String(categoryId)).length;
 
   const subCategoryItemCount = (subCategoryId: number) =>
-    foodItems.filter(
-      (item: any) => String(item.sub_category_id ?? item.sub_category) === String(subCategoryId),
+    sectionItems.filter(
+      (item) => String(item.sub_category_id ?? item.sub_category) === String(subCategoryId),
     ).length;
 
   const handleMoveCategory = async (
@@ -963,7 +1037,7 @@ const ScreenRestaurantDashboard = () => {
     });
   };
 
-  const renderMenuItemRow = (item: any) => (
+  const renderMenuItemRow = (item: FoodItem) => (
     <tr key={item.id} className="transition-colors hover:bg-slate-50/60">
       <td className="px-4 py-3">
         <div className="flex items-center gap-3">
@@ -984,6 +1058,7 @@ const ScreenRestaurantDashboard = () => {
             )}
           </div>
           <p className="min-w-0 truncate text-xs font-medium text-slate-900">{item.item_name}</p>
+          {needsRecipe.has(Number(item.id)) && <Link to={`${inventoryUrl.replace(/inventory$/, "recipes")}?itemId=${item.id}`} className="shrink-0 rounded-[6px] border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 hover:bg-amber-100" title="Stock does not go down when this is sold">Needs recipe</Link>}
         </div>
       </td>
       <td className="px-4 py-3 text-xs text-slate-500">
@@ -993,7 +1068,7 @@ const ScreenRestaurantDashboard = () => {
       </td>
       <td className="px-4 py-3 text-xs font-medium text-slate-600">{fmt(item.price)}</td>
       <td className="px-4 py-3">
-        <select
+        <select aria-label={`Availability for ${item.item_name}`}
           className={`h-7 pl-2 pr-6 text-[10px] font-medium rounded border appearance-none outline-none cursor-pointer bg-no-repeat bg-[right_0.4rem_center] transition-colors ${item.availability
             ? "bg-green-50 text-green-700 border-green-200 hover:bg-green-100"
             : "bg-red-50 text-red-700 border-red-200 hover:bg-red-100"
@@ -1002,7 +1077,7 @@ const ScreenRestaurantDashboard = () => {
           value={item.availability ? "true" : "false"}
           onChange={(event) => {
             if (userRole === "owner" || (userRole as string) === "manager") {
-              updateAvailability(item.id, event.target.value === "true");
+              void updateAvailability(item.id, event.target.value === "true").catch(() => undefined);
             } else {
               toast.error("You don't have permission to change status");
             }
@@ -1012,6 +1087,16 @@ const ScreenRestaurantDashboard = () => {
           <option value="true">Available</option>
           <option value="false">Unavailable</option>
         </select>
+        {tableService && canManageMenu && (
+          <button
+            type="button"
+            aria-label={`${item.sold_out_today ? "Clear sold out for" : "Mark sold out for"} ${item.item_name}`}
+            aria-pressed={Boolean(item.sold_out_today)}
+            disabled={soldOutMutation.isPending}
+            className={`ml-2 rounded border px-2 py-1 text-[10px] font-medium disabled:opacity-50 ${item.sold_out_today ? "border-amber-200 bg-amber-50 text-amber-800" : "border-slate-200 text-slate-600"}`}
+            onClick={() => soldOutMutation.mutate(item)}
+          >Sold out</button>
+        )}
       </td>
       <td className="px-4 py-3 text-right">
         <div className="flex justify-end gap-3 text-xs font-medium">
@@ -1022,11 +1107,12 @@ const ScreenRestaurantDashboard = () => {
                   setEditingItem(item);
                   setItemFormData({
                     item_name: item.item_name,
-                    price: item.price,
+                    price: String(item.price),
                     description: item.description || "",
-                    category: item.category_id || "",
-                    sub_category: item.sub_category_id ?? item.sub_category ?? "",
-                    discount_percentage: item.discount_percentage || 0,
+                    category: String(item.category_id ?? ""),
+                    sub_category: String(item.sub_category_id ?? item.sub_category ?? ""),
+                    discount_percentage: String(item.discount_percentage ?? 0),
+                    availability: item.availability ?? true,
                     image1: null,
                     video: null,
                   });
@@ -1127,6 +1213,13 @@ const ScreenRestaurantDashboard = () => {
             <MetricCard title="Team Members" value={hasDailyStats ? teamMembersCount : "—"} subtext="Active staff" icon={Users} />
             <MetricCard title="Reservations" value={reservationsToday ?? "—"} subtext="Booked today" icon={Calendar} />
           </div>
+          {stock?.today && stock.accuracy && (
+            <Link to={inventoryUrl} aria-label="Stock today, open Inventory" className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <MetricCard title="Cost of Sales" value={moneyText(stock.today.costOfSales, stock.currency)} subtext="Stock used by paid orders today" icon={ChefHat} />
+              <MetricCard title="Waste" value={moneyText(stock.today.wasteCost, stock.currency)} subtext="Recorded today" icon={Trash2} />
+              <MetricCard title="Recipe Coverage" value={stock.accuracy.coverage.percent == null ? "—" : `${stock.accuracy.coverage.percent}%`} subtext={`Paid items with a recipe. Aim for ${stock.accuracy.target}%`} icon={BookOpen} />
+            </Link>
+          )}
         </div>
       )}
 
@@ -1317,7 +1410,27 @@ const ScreenRestaurantDashboard = () => {
         <div className="xl:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           {/* Header Bar */}
           <div className="px-4 sm:px-5 py-4 border-b border-slate-200 flex flex-col gap-3 sm:flex-row sm:justify-between sm:items-center">
-            <h3 className="text-sm font-semibold text-slate-900">Food Items</h3>
+            <div className="flex flex-wrap items-center gap-3">
+              <h3 className="text-sm font-semibold text-slate-900">Menu</h3>
+              {tableService && canManageMenu && restaurantSettings?.ordering_mode !== "qr" && <Link to="/ts/manageradmindashboard/floor" className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-[#0055FE]">Service Floor</Link>}
+              {hasBar && (
+                <div role="group" aria-label="Catalog section" className="inline-flex rounded-lg bg-slate-100 p-1">
+                  {(["menu", "bar"] as const).map((section) => (
+                    <button
+                      key={section}
+                      type="button"
+                      aria-pressed={menuSection === section}
+                      className={`rounded-md px-3 py-1.5 text-xs font-semibold ${menuSection === section ? "bg-white text-[#0055FE] shadow-sm" : "text-slate-600 hover:text-slate-900"}`}
+                      onClick={() => {
+                        setSelectedMenuSection(section);
+                        setMenuCategoryFilter("all");
+                        setMenuSubCategoryFilter("all");
+                      }}
+                    >{section === "menu" ? "Food" : "Bar"}</button>
+                  ))}
+                </div>
+              )}
+            </div>
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <div className="relative w-full sm:w-auto">
                 <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
@@ -1329,17 +1442,20 @@ const ScreenRestaurantDashboard = () => {
                   onChange={e => setSearchQuery(e.target.value)}
                 />
               </div>
-              {(userRole === 'owner' || userRole === 'manager') && (
-                <div className="grid grid-cols-1 min-[420px]:grid-cols-3 sm:flex sm:items-center gap-2">
-                  <button data-testid="add-category-btn" className="h-9 px-3 border border-[#0055FE] text-[#0055FE] hover:bg-[#0055FE]/5 text-xs font-medium rounded-lg flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap" onClick={() => { setCategoryNameError(""); setShowAddCategory(true); }}>
-                    <FolderPlus size={14} /> Add Category
+              {canManageMenu && (
+                <div className="flex items-center gap-2">
+                  <button type="button" className="h-9 px-3 bg-[#0055FE] hover:bg-[#0047D1] text-white text-xs font-medium rounded-lg flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap" onClick={() => setShowAddItem(true)}>
+                    <Plus size={14} /> Add item
                   </button>
-                  <button data-testid="add-sub-category-btn" className="h-9 px-3 border border-[#0055FE] text-[#0055FE] hover:bg-[#0055FE]/5 text-xs font-medium rounded-lg flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap" onClick={() => setShowAddSubCategory(true)}>
-                    <Layers size={14} /> Add Sub-Category
-                  </button>
-                  <button className="h-9 px-3 bg-[#0055FE] hover:bg-[#0047D1] text-white text-xs font-medium rounded-lg flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap" onClick={() => setShowAddItem(true)}>
-                    <Plus size={14} /> Add Item
-                  </button>
+                  <Menu>
+                    <MenuButton aria-label="More menu actions" className="grid size-9 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50">
+                      <Ellipsis size={18} />
+                    </MenuButton>
+                    <MenuItems anchor="bottom end" className="z-50 rounded-lg border border-slate-200 bg-white p-1 shadow-md [--anchor-gap:4px]">
+                      <MenuItem><button type="button" data-testid="add-category-btn" className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm data-focus:bg-slate-100" onClick={() => setShowAddCategory(true)}><FolderPlus size={15} /> Add category</button></MenuItem>
+                      <MenuItem><button type="button" data-testid="add-sub-category-btn" className="flex w-full items-center gap-2 px-3 py-2 text-left text-sm data-focus:bg-slate-100" onClick={() => setShowAddSubCategory(true)}><Layers size={15} /> Add sub-category</button></MenuItem>
+                    </MenuItems>
+                  </Menu>
                 </div>
               )}
             </div>
@@ -1358,7 +1474,7 @@ const ScreenRestaurantDashboard = () => {
                     : "bg-slate-100 text-slate-500 hover:bg-slate-200"
                 }`}
               >
-                All ({foodItems.length})
+                All ({sectionItems.length})
             </button>
             {topLevelCategories.map((category, index) => {
                 const isActive = menuCategoryFilter === String(category.id);
@@ -1525,7 +1641,7 @@ const ScreenRestaurantDashboard = () => {
                     <div key={idx}>
                       <div className="flex justify-between text-xs mb-1.5">
                         <span className="font-medium text-slate-700">{item.item_name}</span>
-                        <span className="text-slate-500">{typeof item.percentage === 'number' ? item.percentage.toFixed(2) : item.percentage || '0'}</span>
+                        <span className="text-slate-500">{(parseFloat(item.percentage) || 0).toFixed(1)}%</span>
                       </div>
                       <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                         <div
@@ -1570,7 +1686,7 @@ const ScreenRestaurantDashboard = () => {
                             {cat.image ? (
                               <OptimizedImage src={cat.image} alt="" width={32} height={32} className="w-full h-full object-cover" />
                             ) : (
-                              <span className="text-[10px] text-slate-400">No Image</span>
+                              <ImageIcon className="h-3.5 w-3.5 text-slate-400" aria-label="No image" />
                             )}
                           </div>
                           <span className="text-xs font-medium text-slate-900">{cat.Category_name}</span>
@@ -1661,12 +1777,15 @@ const ScreenRestaurantDashboard = () => {
               aria-invalid={Boolean(categoryNameError)}
               aria-describedby={categoryNameError ? "category-name-error" : undefined}
               placeholder="Category Name"
+              maxLength={120}
               className={`w-full h-10 px-3 border rounded-lg text-sm focus:ring-2 outline-none ${categoryNameError ? "border-red-400 focus:border-red-500 focus:ring-red-500/10" : "border-slate-200 focus:border-[#0055FE] focus:ring-[#0055FE]/10"}`}
               value={showEditCategory ? editingCategory?.Category_name : catFormData.name}
               onChange={e => {
                 if (categoryNameError) setCategoryNameError("");
-                showEditCategory ? setEditingCategory({ ...editingCategory, Category_name: e.target.value }) : setCatFormData({ ...catFormData, name: e.target.value });
+                if (showEditCategory) setEditingCategory({ ...editingCategory, Category_name: e.target.value });
+                else setCatFormData({ ...catFormData, name: e.target.value });
               }}
+              onBlur={e => setCategoryNameError(e.target.value.trim() ? "" : "Category name is required.")}
             />
             {categoryNameError && <p id="category-name-error" role="alert" className="mt-1.5 text-xs font-medium text-red-600">{categoryNameError}</p>}
           </div>
@@ -1681,10 +1800,10 @@ const ScreenRestaurantDashboard = () => {
 
           <button
             data-testid="submit-btn"
-            disabled={isCategorySubmitting}
+            disabled={isCategorySubmitting || !(showEditCategory ? (editingCategory?.Category_name ?? "") : catFormData.name).trim()}
             onClick={async () => {
               if (isCategorySubmitting) return;
-              const categoryName = String(showEditCategory ? editingCategory?.Category_name : catFormData.name).trim();
+              const categoryName = (showEditCategory ? (editingCategory?.Category_name ?? "") : catFormData.name).trim();
               if (!categoryName) {
                 setCategoryNameError("Category name is required.");
                 return;
@@ -1700,6 +1819,7 @@ const ScreenRestaurantDashboard = () => {
                   setCatFormData({ name: "", image: null });
                 } else {
                   formData.append('Category_name', categoryName);
+                  formData.append('menu_section', menuSection);
                   if (catFormData.image) formData.append('image', catFormData.image);
                   await createCategory(formData);
                   setShowAddCategory(false);
@@ -1741,6 +1861,7 @@ const ScreenRestaurantDashboard = () => {
             <input
               type="text"
               placeholder="Sub-Category Name"
+              maxLength={120}
               className="w-full h-10 px-3 border border-slate-200 rounded-lg text-sm focus:border-[#0055FE] focus:ring-2 focus:ring-[#0055FE]/10 outline-none"
               value={showEditSubCategory ? editingSubCategory?.Category_name : subCatFormData.Category_name}
               onChange={e => showEditSubCategory ? setEditingSubCategory({ ...editingSubCategory, Category_name: e.target.value }) : setSubCatFormData({ ...subCatFormData, Category_name: e.target.value })}
@@ -1754,7 +1875,7 @@ const ScreenRestaurantDashboard = () => {
               onChange={e => showEditSubCategory ? setEditingSubCategory({ ...editingSubCategory, parent_category: e.target.value }) : setSubCatFormData({ ...subCatFormData, parent_category: e.target.value })}
             >
               <option value="">Select Parent Category</option>
-              {categories.filter((cat: any) => !cat.parent_category).map((cat: any) => (
+              {topLevelCategories.map((cat) => (
                 <option key={cat.id} value={cat.id}>{cat.Category_name}</option>
               ))}
             </select>
@@ -1832,13 +1953,32 @@ const ScreenRestaurantDashboard = () => {
         </div>
       </Modal>
 
-      {/* ADD/EDIT ITEM MODAL */}
+      {showAddItem && tableService && (
+        <TableServiceItemEditor
+          item={editingItem}
+          initialSection={menuSection}
+          hasBar={hasBar}
+          restaurantId={restaurantId}
+          currency={currency}
+          categories={categories}
+          subCategories={subCategories}
+          onClose={() => { setShowAddItem(false); setEditingItem(null); }}
+          onSaved={() => {
+            setShowAddItem(false);
+            setEditingItem(null);
+            void fetchFoodItems(1, debouncedSearchQuery, 1000);
+            toast.success("Item saved.");
+          }}
+        />
+      )}
+
+      {/* QR item editor */}
       <Modal
-        isOpen={showAddItem}
+        isOpen={showAddItem && !tableService}
         onClose={() => {
           setShowAddItem(false);
           setEditingItem(null);
-          setItemFormData({ item_name: "", price: "", description: "", category: "", sub_category: "", discount_percentage: "", image1: null, video: null });
+          setItemFormData(emptyQrItem);
         }}
         title={editingItem ? "Edit Item" : "Add New Item"}
         clipRoundedCorners={Boolean(editingItem)}
@@ -1852,15 +1992,15 @@ const ScreenRestaurantDashboard = () => {
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Price <span className="text-red-500">*</span></label>
-              <input type="number" placeholder="0.00" className="w-full h-10 px-3 border border-slate-200 rounded-lg text-sm outline-none focus:border-[#0055FE]"
+              <label className="block text-xs font-medium text-slate-700 mb-1">Price ({currency}) <span className="text-red-500">*</span></label>
+              <input type="number" step="0.01" placeholder="0.00" className="w-full h-10 px-3 border border-slate-200 rounded-lg text-sm outline-none focus:border-[#0055FE]"
                 value={itemFormData.price} onChange={e => setItemFormData({ ...itemFormData, price: e.target.value })} />
             </div>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">Discount (%)</label>
               <input type="number" placeholder="0" max="100" className="w-full h-10 px-3 border border-slate-200 rounded-lg text-sm outline-none focus:border-[#0055FE]"
-                value={(itemFormData as any).discount_percentage || ''}
-                onChange={e => setItemFormData({ ...itemFormData, discount_percentage: e.target.value } as any)} />
+                value={itemFormData.discount_percentage}
+                onChange={e => setItemFormData({ ...itemFormData, discount_percentage: e.target.value })} />
             </div>
           </div>
 
@@ -1869,7 +2009,7 @@ const ScreenRestaurantDashboard = () => {
             <select className="w-full h-10 px-3 border border-slate-200 rounded-lg text-sm bg-white outline-none focus:border-[#0055FE]"
               value={itemFormData.category} onChange={e => setItemFormData({ ...itemFormData, category: e.target.value, sub_category: "" })}>
               <option value="">Select Category</option>
-              {categories.filter((c: any) => !c.parent_category).map((c: any) => <option key={c.id} value={c.id}>{c.Category_name}</option>)}
+              {topLevelCategories.map((category) => <option key={category.id} value={category.id}>{category.Category_name}</option>)}
             </select>
           </div>
 
@@ -1884,6 +2024,16 @@ const ScreenRestaurantDashboard = () => {
               </select>
             </div>
           )}
+
+          <div>
+            <label className="flex items-center justify-between gap-2 text-sm font-medium text-slate-700">
+              Status
+              <span className="flex items-center gap-2">
+                <input type="checkbox" role="switch" checked={itemFormData.availability} onChange={(e) => setItemFormData({ ...itemFormData, availability: e.target.checked })} />
+                <span aria-hidden="true">{itemFormData.availability ? "On" : "Off"}</span>
+              </span>
+            </label>
+          </div>
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Description <span className="text-red-500">*</span></label>
@@ -1962,12 +2112,11 @@ const ScreenRestaurantDashboard = () => {
               // Send an empty value when clearing the optional relation so PATCH
               // does not silently retain the previously selected sub-category.
               formData.append('sub_category', itemFormData.sub_category ? String(itemFormData.sub_category) : '');
-              if ((itemFormData as any).discount_percentage) formData.append('discount_percentage', (itemFormData as any).discount_percentage);
+              formData.append('discount_percentage', itemFormData.discount_percentage || '0');
               if (itemFormData.image1) formData.append('image1', itemFormData.image1);
               if (itemFormData.video) formData.append('video', itemFormData.video);
 
-              // Default availability for new items
-              if (!editingItem) formData.append('availability', 'true');
+              formData.append('availability', String(itemFormData.availability));
 
               try {
                 if (editingItem) {
@@ -1987,6 +2136,7 @@ const ScreenRestaurantDashboard = () => {
                   }
                 } else {
                   await axiosInstance.post('/owners/items/', formData, {
+                    params: { restaurant_id: restaurantId },
                     headers: { 'Content-Type': 'multipart/form-data' }
                   });
                 }
@@ -1995,7 +2145,7 @@ const ScreenRestaurantDashboard = () => {
                 await fetchFoodItems(1, debouncedSearchQuery, 1000);
                 setShowAddItem(false);
                 setEditingItem(null);
-                setItemFormData({ item_name: "", price: "", description: "", category: "", sub_category: "", discount_percentage: "", image1: null, video: null });
+                setItemFormData(emptyQrItem);
                 toast.success(editingItem ? "Item updated successfully" : "Item created successfully");
               } catch (e: any) {
                 console.error(e);
