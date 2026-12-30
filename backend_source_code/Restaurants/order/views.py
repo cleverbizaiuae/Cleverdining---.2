@@ -6,6 +6,7 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework import generics, status, filters, permissions, serializers
 from rest_framework.views import APIView
 from .pagination import TenPerPagePagination
+from .service_sales import service_sales
 from .models import Order, Cart, CartItem, QrStationTicket, QrTicketTransition
 from device.models import Device, GuestSession, Reservation
 from django.db import transaction
@@ -1208,6 +1209,10 @@ class OrderAnalyticsAPIView(APIView):
                 Q(payment_status='paid') | Q(status__in=['completed', 'delivered', 'served'])
             ).aggregate(s=Sum('total_price'))['s'] or 0
             
+            midnight = now_dt.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now_dt.weekday())
+            this_week_rev += service_sales(restaurant_ids, midnight)[0]
+            last_week_rev += service_sales(restaurant_ids, midnight - timedelta(days=7), midnight)[0]
+
             growth = 0
             if last_week_rev > 0:
                 growth = ((this_week_rev - last_week_rev) / last_week_rev) * 100

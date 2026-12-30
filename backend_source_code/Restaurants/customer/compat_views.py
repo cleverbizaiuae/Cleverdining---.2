@@ -19,6 +19,7 @@ from accounts.models import ChefStaff
 from device.models import Device
 from message.models import TableMessage
 from order.models import Order
+from order.service_sales import service_sales, service_sales_by_period
 from restaurant.models import Restaurant
 
 from .models import Lead
@@ -159,6 +160,9 @@ class DailyStatsAPIView(APIView):
 
         revenue = _to_decimal(paid_queryset.aggregate(total=Sum(RECORDED_AMOUNT))["total"])
         orders_count = active_queryset.count()
+        table_service = service_sales(restaurant_ids_for_request(request), today_start, today_end)
+        revenue += _to_decimal(table_service[0])
+        orders_count += table_service[1]
         average_order_value = revenue / orders_count if orders_count else Decimal("0.00")
         active_staff = ChefStaff.objects.filter(restaurant_id__in=restaurant_ids_for_request(request), action__in=WORKING_STAFF_ACTIONS).count()
 
@@ -204,22 +208,27 @@ class SalesAnalyticsAPIView(APIView):
             )
             .order_by("period")
         )
+        periods = {row["period"]: (_to_decimal(row["revenue"]), row["orders"]) for row in rows}
+        table_service = service_sales_by_period(restaurant_ids_for_request(request), start, end, trunc)
+        for period, (money, count) in table_service.items():
+            known = periods.get(period, (Decimal("0.00"), 0))
+            periods[period] = (known[0] + _to_decimal(money), known[1] + count)
 
         labels = []
         revenue = []
         orders = []
         chart_rows = []
-        for row in rows:
-            period = timezone.localtime(row["period"]) if row["period"] else None
-            label = period.strftime(label_format) if period else ""
-            total_revenue = float(row["revenue"] or 0)
-            total_orders = int(row["orders"] or 0)
+        for key in sorted(periods):
+            period = timezone.localtime(key)
+            label = period.strftime(label_format)
+            total_revenue = float(periods[key][0])
+            total_orders = periods[key][1]
             labels.append(label)
             revenue.append(total_revenue)
             orders.append(total_orders)
             chart_rows.append({
                 "label": label,
-                "date": period.isoformat() if period else None,
+                "date": period.isoformat(),
                 "revenue": total_revenue,
                 "orders": total_orders,
             })
