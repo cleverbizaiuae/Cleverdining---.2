@@ -624,9 +624,11 @@ const WebSocketProvider = ({ children }) => {
             );
             const amount = Number(parsedMessage.total_amount || 0);
             const total = Number(parsedMessage.order_total || parsedMessage.order?.total_price || amount || 0);
-            const alreadyPaid = Number(
+            const orderPaid = Number(
               parsedMessage.already_paid ?? Math.max(0, total - amount),
             );
+            // A share of the table's bill can be more than this one order's balance.
+            const alreadyPaid = amount > total - orderPaid ? 0 : orderPaid;
             setCashServiceAlerts((previous) => {
               const next: StaffCashOrderAlert = {
                 id: alertId,
@@ -641,7 +643,13 @@ const WebSocketProvider = ({ children }) => {
                 alreadyPaid,
                 orderIds,
               };
-              return [...previous.filter((entry) => entry.id !== alertId), next];
+              // The order list may already have raised the same request under another id.
+              return [
+                ...previous.filter((entry) => (
+                  entry.id !== alertId && !entry.orderIds.some((id) => orderIds.includes(id))
+                )),
+                next,
+              ];
             });
           }
 

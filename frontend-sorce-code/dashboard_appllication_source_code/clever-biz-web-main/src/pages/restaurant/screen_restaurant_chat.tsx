@@ -16,7 +16,6 @@ import {
   getChatMessageFingerprint,
   getUnreadTableMessageIds,
   isActiveAssistanceStatus,
-  isUnreadTableMessageStatus,
   mergeStaffTableChats,
   resetClearedChatHistory,
   shouldSortChatsByLatestForRole,
@@ -265,9 +264,7 @@ const ScreenRestaurantChat = () => {
         type,
       });
 
-      if (isUnreadTableMessageStatus(status)) {
-        entry.chat.unread_count = Number(entry.chat.unread_count || 0) + 1;
-      }
+      // Not counted as unread: the guest's text also arrives as a chat message, which is.
       if (
         (type === "assistance" || type === "call_waiter")
         && isActiveAssistanceStatus(status)
@@ -544,9 +541,6 @@ const ScreenRestaurantChat = () => {
         return;
       }
 
-      // Only process INCOMING messages (from device/customer)
-      const isIncoming = lastMsg.is_from_device === true || lastMsg.is_from_device === "true";
-
       // 1. Update Chat List (Badges + Time)
       if (lastMsg.device_id) {
         setChatList(prevList => {
@@ -556,19 +550,11 @@ const ScreenRestaurantChat = () => {
               const currentSelectedId = selectedChatRef.current?.id;
               const isCurrentlyOpen = String(currentSelectedId) === String(chat.id);
 
-              // Increment badge only if incoming and not currently open
-              const shouldIncrement = isIncoming && !isCurrentlyOpen;
-              const tableUnread = Number(chat.table_message_unread_count || 0);
-              const deviceUnread = Number(
-                chat.device_unread_count
-                ?? Math.max(0, Number(chat.unread_count || 0) - tableUnread),
-              );
-              const nextDeviceUnread = shouldIncrement ? deviceUnread + 1 : deviceUnread;
-
+              // The unread count itself comes from unreadTables, which already has this message.
               return {
                 ...chat,
-                unread_count: isCurrentlyOpen ? 0 : nextDeviceUnread + tableUnread,
-                device_unread_count: isCurrentlyOpen ? 0 : nextDeviceUnread,
+                unread_count: isCurrentlyOpen ? 0 : chat.unread_count,
+                device_unread_count: isCurrentlyOpen ? 0 : chat.device_unread_count,
                 last_message_time: lastMsg.timestamp
               };
             }

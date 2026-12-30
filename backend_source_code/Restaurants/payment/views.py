@@ -338,7 +338,7 @@ class CreateBulkCheckoutSessionView(APIView):
                 # Safeguard device attribute access
                 table_name = 'Unknown'
                 try:
-                    table_name = session.device.table_number or session.device.table_name or f'Device {session.device_id}'
+                    table_name = session.device.table_name or session.device.table_number or f'Device {session.device_id}'
                 except Exception:
                     table_name = f'Device {session.device_id}'
 

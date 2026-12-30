@@ -371,11 +371,11 @@ function ImageUploadField({ label, hint, value, uploading, onChange, onFile }: I
           accept="image/*"
           className="hidden"
           onChange={async (event) => {
-            const files = event.target.files;
-            if (files?.length) {
-              await handleIncomingFiles(files);
+            const input = event.currentTarget; // the event has none after waiting
+            if (input.files?.length) {
+              await handleIncomingFiles(input.files);
             }
-            event.currentTarget.value = "";
+            input.value = "";
           }}
         />
       </div>

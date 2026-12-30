@@ -75,6 +75,7 @@ type BackendOrderItem = {
   item_id?: number;
   item_name?: string;
   quantity?: number;
+  paid_quantity?: number | null;
   price?: number | string;
 };
 
@@ -89,6 +90,8 @@ type BackendOrder = {
   remaining_amount?: number | string;
   tip_amount?: number | string;
   remainingAmount?: number | string;
+  cash_due?: number | string | null;
+  visit_open?: boolean;
   is_fully_paid?: boolean;
   isFullyPaid?: boolean;
   is_partially_paid?: boolean;
@@ -119,6 +122,7 @@ type FlatOrderItem = {
   quantity: number;
   price: number;
   lineTotal: number;
+  isPaid: boolean;
 };
 
 type ChwaziPhase = "intro" | "waiting" | "counting" | "chosen";
@@ -184,6 +188,7 @@ const mapBackendOrder = (backendOrder: BackendOrder): Order => {
     item_name: item.item_name || "Item",
     name: item.item_name || "Item",
     quantity: Math.max(1, Number(item.quantity || 1)),
+    paidQuantity: Number(item.paid_quantity || 0),
     price: toNumber(item.price),
   }));
 
@@ -219,6 +224,7 @@ const mapBackendOrder = (backendOrder: BackendOrder): Order => {
     amount_paid: amountPaid,
     remainingAmount,
     remaining_amount: remainingAmount,
+    cashDue: backendOrder.cash_due == null ? undefined : toNumber(backendOrder.cash_due),
     tip_amount: toNumber(backendOrder.tip_amount),
     isFullyPaid,
     is_fully_paid: isFullyPaid,
@@ -233,7 +239,12 @@ const mapBackendOrder = (backendOrder: BackendOrder): Order => {
     timestamp: backendOrder.created_time || new Date().toISOString(),
     created_time: backendOrder.created_time,
     device_name: backendOrder.device_name,
-    shouldRemove: shouldRemoveFromActiveOrders(backendStatus, isFullyPaid ? "paid" : backendPaymentStatus),
+    // Guests who pay first keep following paid orders until their visit ends.
+    shouldRemove: shouldRemoveFromActiveOrders(
+      backendStatus,
+      isFullyPaid ? "paid" : backendPaymentStatus,
+      backendOrder.visit_open === true,
+    ),
   };
 };
 
@@ -453,9 +464,7 @@ const ScreenOrders = () => {
   }, [tableInfo.restaurantId]);
 
   const syncOrdersFromBackend = useCallback((backendList: BackendOrder[]) => {
-    const activeMapped = backendList
-      .map(mapBackendOrder)
-      .filter((order) => !order.isFullyPaid && !order.shouldRemove);
+    const activeMapped = backendList.map(mapBackendOrder).filter((order) => !order.shouldRemove);
     const activeIds = new Set(activeMapped.map((order) => order.backendId).filter(Boolean));
     const now = Date.now();
 
@@ -501,7 +510,9 @@ const ScreenOrders = () => {
       hasActiveBackendOrdersRef.current ||
       Boolean(pendingOrderId && mappedOrders.some((order) => order.backendId === String(pendingOrderId)));
 
-    if (hasTrackedPayment && paidOrders.length > 0 && activeUnpaidOrders.length === 0) {
+    const visitOpen = backendOrders.some((order) => order.visit_open === true);
+
+    if (hasTrackedPayment && paidOrders.length > 0 && activeUnpaidOrders.length === 0 && !visitOpen) {
       completePaymentFlow(paidOrders[0].backendId);
       return;
     }
@@ -572,7 +583,10 @@ const ScreenOrders = () => {
     return orders.flatMap((order) => {
       const orderItems = order.items || order.order_items || [];
       return orderItems.map((item, index) => {
-        const quantity = Math.max(1, Number(item.quantity || 1));
+        const ordered = Math.max(1, Number(item.quantity || 1));
+        const unpaid = Math.max(0, ordered - Number(item.paidQuantity || 0));
+        const isPaid = order.paymentStatus === "Paid" || unpaid === 0;
+        const quantity = isPaid ? ordered : unpaid;
         const price = toNumber(item.price);
         return {
           key: `${order.id}::${index}::${item.name || item.item_name || "item"}`,
@@ -583,6 +597,7 @@ const ScreenOrders = () => {
           quantity,
           price,
           lineTotal: price * quantity,
+          isPaid,
         };
       });
     });
@@ -591,6 +606,10 @@ const ScreenOrders = () => {
   const unpaidOrders = useMemo(() => {
     return orders.filter((order) => order.paymentStatus !== "Paid" && order.backendId);
   }, [orders]);
+
+  const allServedAndPaid = orders.length > 0 && orders.every((order) => (
+    order.paymentStatus === "Paid" && ["delivered", "completed"].includes(String(order.backendStatus || ""))
+  ));
 
   const cashPendingOrderIds = useMemo(() => {
     return new Set(
@@ -621,6 +640,9 @@ const ScreenOrders = () => {
       .filter((item) => selectedItemKeys.has(item.key))
       .reduce((sum, item) => sum + item.lineTotal, 0);
   }, [allItems, selectedItemKeys]);
+
+  // One payment covers items of one order, so the first item picked decides which.
+  const selectedItemsOrderId = allItems.find((item) => selectedItemKeys.has(item.key))?.orderId;
 
   const subtotal = splitMode === "items" ? myItemsSubtotal : fullSubtotal;
 
@@ -1329,6 +1351,17 @@ const ScreenOrders = () => {
         </div>
       )}
 
+      {allServedAndPaid && (
+        <div className="bg-card/95 border-t border-border px-4 pt-3 pb-3 shrink-0">
+          <button
+            onClick={() => completePaymentFlow(orders[0]?.backendId)}
+            className="w-full h-[52px] rounded-2xl text-base font-bold bg-primary text-primary-text transition-colors hover:bg-primary/90"
+          >
+            Finish visit
+          </button>
+        </div>
+      )}
+
       {hasCashPending && (
         <div className="flex shrink-0 items-center gap-2.5 border-t border-blue-100 bg-blue-50 px-4 pt-3 pb-3">
           <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[#0055FE]" />
@@ -1524,16 +1557,22 @@ const ScreenOrders = () => {
 
                       {splitMode === "items" && (
                         <div className="space-y-2">
-                          <p className="text-xs text-slate-400">Select what you ordered</p>
+                          <p className="text-xs text-slate-400">
+                            {selectedItemsOrderId && allItems.some((item) => !item.isPaid && item.orderId !== selectedItemsOrderId)
+                              ? "Pay for one order at a time. You can pay for the next one after this."
+                              : "Select what you ordered"}
+                          </p>
                           <div className="border border-slate-100 rounded-2xl overflow-hidden">
                             {allItems.map((item, idx) => {
                               const isChecked = selectedItemKeys.has(item.key);
+                              const isOtherOrder = !!selectedItemsOrderId && item.orderId !== selectedItemsOrderId;
                               return (
                                 <button
                                   key={item.key}
                                   type="button"
+                                  disabled={item.isPaid || isOtherOrder}
                                   onClick={() => toggleItem(item.key)}
-                                  className={`w-full flex items-center gap-3 px-4 py-3 text-left rounded-xl transition-colors ${
+                                  className={`w-full flex items-center gap-3 px-4 py-3 text-left rounded-xl transition-colors disabled:opacity-50 ${
                                     idx > 0 ? "border-t border-slate-50" : ""
                                   } ${isChecked ? "bg-primary/5 border border-primary/20" : "bg-slate-50 border border-transparent hover:bg-slate-100"}`}
                                 >
@@ -1549,7 +1588,7 @@ const ScreenOrders = () => {
                                     {item.quantity > 1 && <p className="text-xs text-slate-400">×{item.quantity}</p>}
                                   </div>
                                   <span className={`text-sm font-semibold shrink-0 ${isChecked ? "text-primary" : "text-slate-500"}`}>
-                                    {fmt(item.lineTotal)}
+                                    {item.isPaid ? "Paid" : fmt(item.lineTotal)}
                                   </span>
                                 </button>
                               );

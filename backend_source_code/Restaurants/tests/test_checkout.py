@@ -12,8 +12,10 @@ from rest_framework.test import APIClient
 from core.demo_restaurant import build_restaurant
 from device.models import GuestSession
 from order.models import Order, OrderItem
+from order.serializers import OrderDetailSerializer
 from payment.models import Payment, PaymentGateway, PaymentProviderEvent
 from payment.services import PaymentService
+from restaurant.models import BrandConfig
 
 BULK = "/api/customer/create-bulk-checkout-session/"
 
@@ -157,6 +159,27 @@ class EqualSplitTests(CheckoutTestCase):
         self.session.refresh_from_db()
         self.assertFalse(self.session.is_active)
 
+    def test_screens_show_each_orders_own_share_and_the_cash_to_collect(self):
+        def shown(order):
+            row = OrderDetailSerializer(Order.objects.get(pk=order.pk)).data
+            return row["amount_paid"], row["remaining_amount"], row["is_fully_paid"], row["cash_due"]
+
+        hummus, lamb = self.order(25), self.order(81)
+        self.checkout(split_count=2, provider="cash", tip_amount="5.30")
+        lamb.refresh_from_db()
+        asked, other = (lamb, hummus) if lamb.payment_status == "pending_cash" else (hummus, lamb)
+        self.assertEqual(shown(asked)[3], "58.30")
+        self.assertIsNone(shown(other)[3])
+
+        self.take_cash(asked)
+        rows = [shown(hummus), shown(lamb)]
+        self.assertEqual(sum(money(row[1]) for row in rows), 53)
+        self.assertEqual([row[2:] for row in rows], [(False, None), (False, None)])
+
+        self.checkout(split_count=2, provider="cash")
+        self.take_cash(Order.objects.get(payment_status="pending_cash"))
+        self.assertEqual([shown(order)[1:3] for order in (hummus, lamb)], [("0.00", True)] * 2)
+
     def test_share_count_must_be_a_number(self):
         self.order()
         self.assertEqual(self.guest.post(BULK, {"split_count": "two"}, format="json").status_code, 400)
@@ -278,6 +301,24 @@ class WholeBillTests(CheckoutTestCase):
         self.assertOrder(old, 0)
         for order in (mine, also_mine):
             self.assertOrder(order, order.total_price, state="paid")
+
+    def test_guests_who_pay_first_can_follow_their_food(self):
+        BrandConfig.objects.update_or_create(restaurant=self.restaurant, defaults={"pay_before_order": True})
+        order = self.order(100, status="awaiting_payment")
+        self.checkout(provider="cash")
+        self.take_cash(order)
+        self.assertOrder(order, 100, state="paid", status="pending")
+
+        rows = self.guest.get("/api/customer/uncomplete/orders/?include_settled=1").data["results"]
+        self.assertEqual([(row["id"], row["visit_open"]) for row in rows], [(order.pk, True)])
+
+        order.status = "delivered"
+        order.save()
+        dessert = self.order(30, status="delivered")
+        self.checkout(provider="cash")
+        self.take_cash(dessert)
+        self.session.refresh_from_db()
+        self.assertFalse(self.session.is_active)
 
     def test_paying_everything_closes_the_visit(self):
         self.order(100)

@@ -6,6 +6,7 @@ export type OrderItem = {
   item_name?: string;
   name?: string;
   quantity: number;
+  paidQuantity?: number;
   price: string | number;
   orderId?: string;
   key?: string;
@@ -40,6 +41,7 @@ export type Order = {
   device?: number;
   restaurant?: number;
   device_name?: string;
+  cashDue?: number;
   stripe_publishable_key?: string;
   shouldRemove?: boolean;
 };

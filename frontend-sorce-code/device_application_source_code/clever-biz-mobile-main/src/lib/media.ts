@@ -7,6 +7,8 @@ export function resolveMediaUrl(url?: string | null, fallback = PLACEHOLDER_IMAG
   const value = String(url || "").trim();
   if (!value) return fallback;
   if (value.startsWith("data:") || value.startsWith("blob:")) return value;
+  // A server on this computer has no https.
+  if (/^http:\/\/(localhost|127\.0\.0\.1)\b/.test(value)) return value;
   if (value.startsWith("http://")) return value.replace("http://", "https://");
   if (value.startsWith("https://")) return value;
   if (value.startsWith("/")) return `${API_BASE_URL}${value.replace(/^\/+/, "")}`;

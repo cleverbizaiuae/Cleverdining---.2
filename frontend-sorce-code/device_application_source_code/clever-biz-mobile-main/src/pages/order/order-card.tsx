@@ -136,7 +136,7 @@ export const OrderCard = ({ order, isNew = false, isCashPending = false }: Order
             <p className="mt-0.5 text-[10px] text-blue-400">Please stay seated, staff will come to you</p>
           </div>
           <span className="ml-auto shrink-0 text-xs font-bold text-[#0055FE]">
-            {fmt(remainingAmount > 0.001 ? remainingAmount : total)}
+            {fmt(order.cashDue ?? (remainingAmount > 0.001 ? remainingAmount : total))}
           </span>
         </div>
       )}

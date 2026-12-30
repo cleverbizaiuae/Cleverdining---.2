@@ -1021,13 +1021,13 @@ const LayoutDashboard = () => {
   const filteredItems = useMemo(() => {
     let result = [...items];
 
-    if (categories.length === 0) {
-      if (search.trim()) {
-        const query = search.trim().toLowerCase();
-        result = result.filter((item) => String(item.item_name || "").toLowerCase().includes(query));
-      }
-      return result;
+    // A search looks through the whole menu, not only the open category.
+    if (search.trim()) {
+      const query = search.trim().toLowerCase();
+      return result.filter((item) => String(item.item_name || "").toLowerCase().includes(query));
     }
+
+    if (categories.length === 0) return result;
 
     // Determine active main category
     let activeCategoryIndex = selectedCategory;
@@ -1053,11 +1053,6 @@ const LayoutDashboard = () => {
       }
     } else {
       return [];
-    }
-
-    if (search.trim()) {
-      const query = search.trim().toLowerCase();
-      result = result.filter((item) => String(item.item_name || "").toLowerCase().includes(query));
     }
 
     return result;
@@ -1321,10 +1316,11 @@ const LayoutDashboard = () => {
                       <CategoryItem
                         key={category.id}
                         cat={category}
-                        isActive={(selectedCategory !== null && categories[selectedCategory]?.id === category.id) || (selectedCategory === null && categories.indexOf(category) === 0)}
+                        isActive={!search.trim() && ((selectedCategory !== null && categories[selectedCategory]?.id === category.id) || (selectedCategory === null && categories.indexOf(category) === 0))}
                         onClick={() => {
                           setSelectedCategory(categories.indexOf(category));
                           setSelectedSubCategory(null);
+                          setSearch("");
                         }}
                       />
                     ))}
@@ -1338,7 +1334,10 @@ const LayoutDashboard = () => {
                       {subCategories.map((sub) => (
                         <button
                           key={sub.id}
-                          onClick={() => setSelectedSubCategory(sub.id)}
+                          onClick={() => {
+                            setSelectedSubCategory(sub.id);
+                            setSearch("");
+                          }}
                           className={cn(
                             "shrink-0 rounded-full border px-4 py-2 text-xs font-semibold transition-all duration-300",
                             selectedSubCategory === sub.id

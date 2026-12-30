@@ -31,37 +31,15 @@ from decimal import Decimal
 channel_layer = get_channel_layer()
 logger = logging.getLogger(__name__)
 from message.models import ChatMessage
+from .payment_totals import order_paid_amount
 from datetime import datetime
 from calendar import monthrange
 
 
 def _order_payment_totals(order):
     total = Decimal(str(order.total_price or 0)).quantize(Decimal("0.01"))
-    paid = Decimal(str(getattr(order, "amount_paid", 0) or 0)).quantize(Decimal("0.01"))
-    try:
-        bill = order.bill
-    except Exception:
-        bill = None
-
-    if bill is not None:
-        paid = max(paid, Decimal(str(bill.paid_amount or 0)).quantize(Decimal("0.01")))
-    else:
-        try:
-            from payment.models import Payment
-            paid = Payment.objects.filter(
-                order=order,
-                status__in=["completed", "paid", "succeeded", "success"],
-            ).aggregate(total=Sum("amount")).get("total") or Decimal("0.00")
-            paid = Decimal(str(paid)).quantize(Decimal("0.01"))
-        except Exception:
-            paid = Decimal("0.00")
-
-    if str(order.payment_status or "").lower() in {"paid", "completed", "succeeded", "success"}:
-        paid = max(paid, total)
-
-    paid = min(max(paid, Decimal("0.00")), total)
-    remaining = max(total - paid, Decimal("0.00")).quantize(Decimal("0.01"))
-    return total, paid, remaining
+    paid = order_paid_amount(order)
+    return total, paid, max(total - paid, Decimal("0.00"))
 
 
 def _block_unpaid_completion(order, new_status):
@@ -439,7 +417,7 @@ class ConfirmCashPaymentAPIView(APIView):
                 guest_session=session,
             ).exclude(payment_status='paid').exclude(status='cancelled').exists()
             
-            if not remaining_unpaid:
+            if not remaining_unpaid and not PaymentService.paid_food_still_coming(session):
                 session.is_active = False
                 session.save()
 
@@ -578,7 +556,7 @@ class MyOrdersAPIView(generics.ListAPIView):
     search_fields = ['id', 'device__table_name']
 
     def get_serializer_context(self):
-        return {**super().get_serializer_context(), 'include_stations': True}
+        return {**super().get_serializer_context(), 'include_stations': True, 'include_paid_items': True}
 
     def get_queryset(self):
         ensure_order_notes_column()
@@ -588,7 +566,7 @@ class MyOrdersAPIView(generics.ListAPIView):
         base_qs = Order.objects.select_related(
             'device', 'restaurant', 'guest_session', 'bill'
         ).prefetch_related(
-            'order_items__item', 'payments', 'station_tickets'
+            'order_items__item', 'order_items__bill_item', 'payments', 'station_tickets'
         )
         
         if user.is_authenticated:

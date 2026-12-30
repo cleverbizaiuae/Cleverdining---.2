@@ -197,6 +197,11 @@ const SuccessPage = () => {
           const paymentStatus = String(
             response.data?.status || response.data?.payment_status || "",
           ).toLowerCase();
+          if (response.data?.visit_open === true) {
+            // Paid before the food is ready: the guest follows it on the orders page.
+            navigate("/dashboard/orders", { replace: true });
+            return;
+          }
           if (response.data?.fully_paid === true || VERIFIED_PAYMENT_STATUSES.has(paymentStatus)) {
             if (!cancelled) setPaymentVerified(true);
             return;

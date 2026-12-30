@@ -922,7 +922,7 @@ const ScreenCart = () => {
               <div>
                 <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Total Quantity</p>
                 <p className="font-bold text-lg text-foreground">
-                  {totalQuantity} Items
+                  {totalQuantity} {totalQuantity === 1 ? "Item" : "Items"}
                 </p>
               </div>
               <div className="text-right">
@@ -976,8 +976,8 @@ const ScreenCart = () => {
               </div>
             </div>
 
-            <div className="flex min-h-0 flex-col gap-2.5 overflow-hidden p-2.5 sm:p-3">
-              <div className="flex min-h-0 flex-col">
+            <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto p-2.5 sm:p-3">
+              <div className="flex shrink-0 flex-col">
                 <p className="mb-1.5 shrink-0 text-[10px] font-bold uppercase tracking-widest text-slate-400">
                   Your Order
                 </p>

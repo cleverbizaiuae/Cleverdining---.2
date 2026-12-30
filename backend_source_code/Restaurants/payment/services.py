@@ -1,3 +1,4 @@
+from device.models import GuestSession
 from .models import PaymentGateway, Payment, PaymentProviderEvent, StripeDetails
 from .adapters import (
     StripeAdapter,
@@ -223,12 +224,25 @@ class PaymentService:
         return str(region_default).lower()
 
     @staticmethod
+    def paid_food_still_coming(session):
+        """Guests who pay first are still waiting for food when the bill is paid."""
+        from order.models import Order
+        from restaurant.models import BrandConfig
+
+        restaurant_id = session.device.restaurant_id
+        return BrandConfig.objects.filter(
+            restaurant_id=restaurant_id, pay_before_order=True,
+        ).exists() and Order.objects.filter(
+            guest_session=session, status__in=['awaiting_payment', 'pending', 'preparing', 'served', 'awaiting_cash'],
+        ).exists()
+
+    @staticmethod
     def _close_session_and_clear_chat_if_settled(order):
         """
         End table session and clear table chat only when no unpaid orders remain.
         """
         session = getattr(order, "guest_session", None)
-        if not session:
+        if not session or PaymentService.paid_food_still_coming(session):
             return
 
         from order.models import Cart, Order
@@ -717,6 +731,9 @@ class PaymentService:
         ):
             PaymentService._close_session_and_clear_chat_if_settled(payment.order)
 
+        session = payment.order.guest_session
+        # The guest app keeps showing the orders while the visit goes on.
+        payload['visit_open'] = bool(session and GuestSession.objects.filter(pk=session.pk, is_active=True).exists())
         return payload
 
     @staticmethod

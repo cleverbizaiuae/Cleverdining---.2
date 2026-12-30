@@ -26,6 +26,7 @@ import {
   Trash2,
   X,
   Upload,
+  Image as ImageIcon,
   Lock,
   Video,
   BookOpen,
@@ -1640,7 +1641,7 @@ const ScreenRestaurantDashboard = () => {
                     <div key={idx}>
                       <div className="flex justify-between text-xs mb-1.5">
                         <span className="font-medium text-slate-700">{item.item_name}</span>
-                        <span className="text-slate-500">{typeof item.percentage === 'number' ? item.percentage.toFixed(2) : item.percentage || '0'}</span>
+                        <span className="text-slate-500">{(parseFloat(item.percentage) || 0).toFixed(1)}%</span>
                       </div>
                       <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
                         <div
@@ -1685,7 +1686,7 @@ const ScreenRestaurantDashboard = () => {
                             {cat.image ? (
                               <OptimizedImage src={cat.image} alt="" width={32} height={32} className="w-full h-full object-cover" />
                             ) : (
-                              <span className="text-[10px] text-slate-400">No Image</span>
+                              <ImageIcon className="h-3.5 w-3.5 text-slate-400" aria-label="No image" />
                             )}
                           </div>
                           <span className="text-xs font-medium text-slate-900">{cat.Category_name}</span>
