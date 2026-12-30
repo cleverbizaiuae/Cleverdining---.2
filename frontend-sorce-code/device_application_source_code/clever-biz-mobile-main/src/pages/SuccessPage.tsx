@@ -197,6 +197,11 @@ const SuccessPage = () => {
           const paymentStatus = String(
             response.data?.status || response.data?.payment_status || "",
           ).toLowerCase();
+          if (response.data?.visit_open === true) {
+            // Paid before the food is ready: the guest follows it on the orders page.
+            navigate("/dashboard/orders", { replace: true });
+            return;
+          }
           if (response.data?.fully_paid === true || VERIFIED_PAYMENT_STATUSES.has(paymentStatus)) {
             if (!cancelled) setPaymentVerified(true);
             return;
@@ -446,28 +451,28 @@ const SuccessPage = () => {
             <p className="mt-1.5 text-[0.8rem] leading-relaxed text-white/80 drop-shadow-md">
               Thank you for dining with us today. We hope everything was delicious. See you again soon!
             </p>
-            <div className="mb-2 mt-4 flex items-center justify-center gap-1">
-              {Array.from({ length: 5 }).map((_, index) => (
-                <Star key={index} className="h-5 w-5 fill-amber-400 text-amber-400" strokeWidth={1.8} />
-              ))}
-            </div>
-            <p className="mb-3 text-[0.8rem] leading-relaxed text-white/80">
-              Please leave a quick Google review and share your experience with others.
-            </p>
-            {resolvedGoogleReviewUrl ? (
-              <a
-                href={resolvedGoogleReviewUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-white/15 px-3 text-sm font-semibold text-white shadow-lg shadow-black/20 transition-all hover:brightness-110 active:scale-[0.98]"
-                style={{ backgroundColor: primaryColor }}
-                data-testid="google-review-button"
-              >
-                Leave a Review on Google
-                <ExternalLink className="h-4 w-4" strokeWidth={1.8} />
-              </a>
-            ) : (
-              <p className="text-sm font-medium text-white/75">Thank you for your visit!</p>
+            {resolvedGoogleReviewUrl && (
+              <>
+                <div className="mb-2 mt-4 flex items-center justify-center gap-1">
+                  {Array.from({ length: 5 }).map((_, index) => (
+                    <Star key={index} className="h-5 w-5 fill-amber-400 text-amber-400" strokeWidth={1.8} />
+                  ))}
+                </div>
+                <p className="mb-3 text-[0.8rem] leading-relaxed text-white/80">
+                  Please leave a quick Google review and share your experience with others.
+                </p>
+                <a
+                  href={resolvedGoogleReviewUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-white/15 px-3 text-sm font-semibold text-white shadow-lg shadow-black/20 transition-all hover:brightness-110 active:scale-[0.98]"
+                  style={{ backgroundColor: primaryColor }}
+                  data-testid="google-review-button"
+                >
+                  Leave a Review on Google
+                  <ExternalLink className="h-4 w-4" strokeWidth={1.8} />
+                </a>
+              </>
             )}
           </section>
 

@@ -123,12 +123,11 @@
   select:-webkit-autofill,
   select:-webkit-autofill:hover,
   select:-webkit-autofill:focus {
-    @apply border-none;
-    -webkit-text-fill-color: white !important;
-    -webkit-box-shadow: 0 0 0px 1000px var(--color-input) inset !important;
-    box-shadow: 0 0 0px 1000px var(--color-input) inset !important;
+    /* Saved sign-in details keep the light look of the form. */
+    -webkit-text-fill-color: #000000 !important;
+    -webkit-box-shadow: 0 0 0px 1000px white inset !important;
+    box-shadow: 0 0 0px 1000px white inset !important;
     transition: background-color 5000s ease-in-out 0s !important;
-    background-color: #253341 !important;
   }
 
   .unset-all {
@@ -147,6 +146,13 @@
   select {
     color: #000000 !important;
     -webkit-text-fill-color: #000000 !important;
+  }
+
+  /* An empty field must not look filled in. */
+  input::placeholder,
+  textarea::placeholder {
+    color: #94a3b8 !important;
+    -webkit-text-fill-color: #94a3b8 !important;
   }
 }
 

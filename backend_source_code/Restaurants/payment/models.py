@@ -138,6 +138,9 @@ class Payment(models.Model):
     stripe_payment_method_id = models.CharField(max_length=255, null=True, blank=True)
     
     amount = models.DecimalField(max_digits=12, decimal_places=2)
+    # The part of `amount` that is a tip. It joins the order when the payment
+    # succeeds, so an abandoned checkout never leaves a tip on the bill.
+    tip_amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     status = models.CharField(
         max_length=20,
         choices=[

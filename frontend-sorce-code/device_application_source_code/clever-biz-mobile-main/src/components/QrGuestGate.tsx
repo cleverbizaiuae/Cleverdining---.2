@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { isAxiosError } from "axios";
 import { Link, useLocation } from "react-router-dom";
 import axios from "@/lib/axios";
+import { markAppReady } from "@/lib/pwaRecovery";
 
 type Access = "loading" | "allowed" | "staff" | "expired" | "unavailable";
 
@@ -27,6 +28,9 @@ export function QrGuestGate({ children }: { children: ReactNode }) {
     void check();
     return () => { controller.abort(); clearTimeout(timer); };
   }, []);
+
+  // The startup cover lifts when a page loads. These messages replace the page, so they lift it themselves.
+  useEffect(() => { if (access !== "loading") markAppReady(); }, [access]);
 
   if (access === "allowed" || (access === "expired" && pathname === "/dashboard/orders")) return <>{children}</>;
   return <main className="grid min-h-[100dvh] place-content-center gap-3 p-6 text-center">

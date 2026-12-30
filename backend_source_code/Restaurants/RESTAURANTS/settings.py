@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 from datetime import timedelta
 from pathlib import Path
 import os
+import sys
 import environ
 from core.logging_config import get_logging_config
 # env = environ.Env()
@@ -552,13 +553,18 @@ OLLAMA_UPSELL_MODEL = env('OLLAMA_UPSELL_MODEL', default='qwen3:4b-instruct')
 OLLAMA_UPSELL_TIMEOUT_SECONDS = env.float('OLLAMA_UPSELL_TIMEOUT_SECONDS', default=2.0)
 OLLAMA_KEEP_ALIVE = env('OLLAMA_KEEP_ALIVE', default='10m')
 # Database configuration - supports both SQLite (local) and PostgreSQL (Docker)
-USE_SQLITE = env.bool('USE_SQLITE', default=False)
+# Tests always use a throwaway local database, so a missing setting can never
+# point them at the live one.
+RUNNING_TESTS = 'test' in sys.argv[1:2]
+USE_SQLITE = RUNNING_TESTS or env.bool('USE_SQLITE', default=False)
 
 if USE_SQLITE:
     DATABASES = {
         'default': {
             'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
+            'NAME': env('SQLITE_PATH', default=str(BASE_DIR / 'db.sqlite3')),
+            # Requests that write at the same time wait for each other instead of failing.
+            'OPTIONS': {'transaction_mode': 'IMMEDIATE', 'timeout': 20, 'init_command': 'PRAGMA journal_mode=WAL;'},
         }
     }
 else:

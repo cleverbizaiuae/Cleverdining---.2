@@ -189,6 +189,8 @@ class StripeWebhookView(APIView):
                         sub.save()
 
         except Exception as e:
+            # Stripe sends a failed event again. Forget it, so the retry is processed.
+            StripeEventLog.objects.filter(event_id=event_id).delete()
             print(f"Webhook processing error: {e}")
             return JsonResponse({'error': str(e)}, status=500)
 

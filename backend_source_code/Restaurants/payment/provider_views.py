@@ -12,6 +12,7 @@ from accounts.models import ChefStaff
 from order.models import Order
 from restaurant.models import Restaurant
 from restaurant.region_config import get_region_config
+from restaurant.exceptions import validation_text
 from .models import Payment, PaymentGateway, PaymentProviderEvent
 from .provider_registry import PAYMENT_PROVIDER_CODES, get_provider, provider_metadata_payload
 from .recovery import ensure_selected_payment_gateway
@@ -328,7 +329,7 @@ class PaymentProviderPaymentOperationAPIView(APIView):
                 return Response({"error": "Unsupported payment operation"}, status=status.HTTP_400_BAD_REQUEST)
             return Response({"ok": True, "operation": operation, "result": result})
         except ValidationError as exc:
-            return Response({"ok": False, "error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({"ok": False, "error": validation_text(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 class PaymentProviderEventsAPIView(APIView):

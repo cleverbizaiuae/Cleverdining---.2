@@ -9,7 +9,7 @@ export const resolveMediaUrl = (url?: string | null, fallback = PLACEHOLDER_IMAG
   if (!trimmed) return fallback;
   if (trimmed.startsWith("data:") || trimmed.startsWith("blob:")) return trimmed;
 
-  const normalized = trimmed.replace(/^http:\/\//i, "https://");
+  const normalized = trimmed.replace(/^http:\/\/(?!localhost\b|127\.0\.0\.1\b)/i, "https://"); // A server on this computer has no https.
   if (/^https?:\/\//i.test(normalized)) return normalized;
 
   const baseUrl = String(axiosInstance.defaults.baseURL || "").replace(/\/+$/, "");

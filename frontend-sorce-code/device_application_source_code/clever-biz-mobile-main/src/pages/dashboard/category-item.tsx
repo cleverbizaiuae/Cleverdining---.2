@@ -21,7 +21,7 @@ export const CategoryItem = ({ cat, isActive, onClick }: CategoryItemProps) => {
     <button
       onClick={onClick}
       className={cn(
-        "group relative flex min-w-16 flex-col items-center justify-center gap-2 overflow-hidden px-1 transition-all duration-300",
+        "group relative flex min-w-16 flex-col items-center justify-center gap-1 overflow-hidden px-1 transition-all duration-300",
         "h-16 w-auto shrink-0 rounded-2xl border sm:h-20 sm:w-20",
         isActive
           ? "scale-105 border-primary shadow-lg shadow-primary/25"
@@ -41,14 +41,13 @@ export const CategoryItem = ({ cat, isActive, onClick }: CategoryItemProps) => {
           <div className={cn("absolute inset-0 transition-colors", isActive ? "bg-primary/25" : "bg-black/20 group-hover:bg-black/5")} />
         </div>
       ) : (
-        <div className="absolute inset-0 z-0 flex items-center justify-center bg-white/10">
-          <ImageIcon className="h-5 w-5 text-muted-foreground" strokeWidth={1.8} />
-        </div>
+        <ImageIcon className="h-5 w-5 text-muted-foreground" strokeWidth={1.8} aria-hidden />
       )}
 
       <span
         className={cn(
-          "relative z-10 px-1 text-[11px] font-semibold text-white transition-colors duration-200",
+          "relative z-10 px-1 text-[11px] font-semibold transition-colors duration-200",
+          cat.image ? "text-white" : "text-foreground",
           "max-w-[90%] text-center leading-[1.1] whitespace-normal break-words",
         )}
         style={{
@@ -56,7 +55,7 @@ export const CategoryItem = ({ cat, isActive, onClick }: CategoryItemProps) => {
           WebkitLineClamp: 2,
           WebkitBoxOrient: "vertical",
           overflow: "hidden",
-          textShadow: "0 1px 8px rgba(0,0,0,0.65)",
+          textShadow: cat.image ? "0 1px 8px rgba(0,0,0,0.65)" : undefined,
         }}
       >
         {cat.Category_name}

@@ -6,6 +6,7 @@ from rest_framework.permissions import IsAuthenticated, AllowAny
 from rest_framework import generics, status, filters, permissions, serializers
 from rest_framework.views import APIView
 from .pagination import TenPerPagePagination
+from .service_sales import service_sales
 from .models import Order, Cart, CartItem, QrStationTicket, QrTicketTransition
 from device.models import Device, GuestSession, Reservation
 from django.db import transaction
@@ -31,37 +32,15 @@ from decimal import Decimal
 channel_layer = get_channel_layer()
 logger = logging.getLogger(__name__)
 from message.models import ChatMessage
+from .payment_totals import order_paid_amount
 from datetime import datetime
 from calendar import monthrange
 
 
 def _order_payment_totals(order):
     total = Decimal(str(order.total_price or 0)).quantize(Decimal("0.01"))
-    paid = Decimal(str(getattr(order, "amount_paid", 0) or 0)).quantize(Decimal("0.01"))
-    try:
-        bill = order.bill
-    except Exception:
-        bill = None
-
-    if bill is not None:
-        paid = max(paid, Decimal(str(bill.paid_amount or 0)).quantize(Decimal("0.01")))
-    else:
-        try:
-            from payment.models import Payment
-            paid = Payment.objects.filter(
-                order=order,
-                status__in=["completed", "paid", "succeeded", "success"],
-            ).aggregate(total=Sum("amount")).get("total") or Decimal("0.00")
-            paid = Decimal(str(paid)).quantize(Decimal("0.01"))
-        except Exception:
-            paid = Decimal("0.00")
-
-    if str(order.payment_status or "").lower() in {"paid", "completed", "succeeded", "success"}:
-        paid = max(paid, total)
-
-    paid = min(max(paid, Decimal("0.00")), total)
-    remaining = max(total - paid, Decimal("0.00")).quantize(Decimal("0.01"))
-    return total, paid, remaining
+    paid = order_paid_amount(order)
+    return total, paid, max(total - paid, Decimal("0.00"))
 
 
 def _block_unpaid_completion(order, new_status):
@@ -255,7 +234,7 @@ class ConfirmCashPaymentAPIView(APIView):
 
     def patch(self, request, pk):
         from payment.models import Payment
-        from payment.services import PaymentService, _mark_order_payment_progress, settle_bulk_split_payment
+        from payment.services import PaymentService, _mark_order_payment_progress, settle_bulk_split_payment, table_bill_orders
         from payment.split_bill import apply_successful_payment
         from django.utils import timezone
         import uuid
@@ -266,7 +245,13 @@ class ConfirmCashPaymentAPIView(APIView):
             if hasattr(request.user, 'role') and request.user.role == 'owner':
                 order = Order.objects.get(pk=pk, restaurant__owner=request.user)
             else:
-                order = Order.objects.get(pk=pk) # Permission class handles access
+                order = Order.objects.get(
+                    pk=pk,
+                    restaurant_id__in=ChefStaff.objects.filter(
+                        user=request.user,
+                        action__in=('active', 'accepted'),
+                    ).values('restaurant_id'),
+                )
         except Order.DoesNotExist:
              return Response({"error": "Order not found"}, status=status.HTTP_404_NOT_FOUND)
 
@@ -285,10 +270,23 @@ class ConfirmCashPaymentAPIView(APIView):
             pending_cash_payment.save(update_fields=['status', 'confirmed_at', 'updated_at'])
 
             if pending_cash_payment.created_by and pending_cash_payment.created_by.startswith('guest_bulk_evenly'):
+                held_orders = set(
+                    table_bill_orders(order.guest_session, order.restaurant)
+                    .filter(status='awaiting_payment').values_list('pk', flat=True)
+                )
                 settlement = settle_bulk_split_payment(pending_cash_payment)
                 if settlement['fully_paid']:
                     PaymentService._close_session_and_clear_chat_if_settled(order)
                 order.refresh_from_db()
+                # Food ordered with payment first is new to the kitchen now.
+                for settled in settlement['orders']:
+                    PaymentService._emit_order_update(
+                        settled, event_type='order_created' if settled.pk in held_orders and settlement['fully_paid'] else 'order_paid',
+                    )
+                async_to_sync(channel_layer.group_send)(
+                    f"restaurant_{order.restaurant_id}",
+                    {"type": "cash_payment_confirmed", "order_id": order.id},
+                )
                 return Response({
                     'message': 'Cash share confirmed.',
                     'payment_status': order.payment_status,
@@ -420,7 +418,7 @@ class ConfirmCashPaymentAPIView(APIView):
                 guest_session=session,
             ).exclude(payment_status='paid').exclude(status='cancelled').exists()
             
-            if not remaining_unpaid:
+            if not remaining_unpaid and not PaymentService.paid_food_still_coming(session):
                 session.is_active = False
                 session.save()
 
@@ -559,7 +557,7 @@ class MyOrdersAPIView(generics.ListAPIView):
     search_fields = ['id', 'device__table_name']
 
     def get_serializer_context(self):
-        return {**super().get_serializer_context(), 'include_stations': True}
+        return {**super().get_serializer_context(), 'include_stations': True, 'include_paid_items': True}
 
     def get_queryset(self):
         ensure_order_notes_column()
@@ -569,7 +567,7 @@ class MyOrdersAPIView(generics.ListAPIView):
         base_qs = Order.objects.select_related(
             'device', 'restaurant', 'guest_session', 'bill'
         ).prefetch_related(
-            'order_items__item', 'payments', 'station_tickets'
+            'order_items__item', 'order_items__bill_item', 'payments', 'station_tickets'
         )
         
         if user.is_authenticated:
@@ -1211,6 +1209,10 @@ class OrderAnalyticsAPIView(APIView):
                 Q(payment_status='paid') | Q(status__in=['completed', 'delivered', 'served'])
             ).aggregate(s=Sum('total_price'))['s'] or 0
             
+            midnight = now_dt.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=now_dt.weekday())
+            this_week_rev += service_sales(restaurant_ids, midnight)[0]
+            last_week_rev += service_sales(restaurant_ids, midnight - timedelta(days=7), midnight)[0]
+
             growth = 0
             if last_week_rev > 0:
                 growth = ((this_week_rev - last_week_rev) / last_week_rev) * 100
@@ -1320,7 +1322,8 @@ class MonthlySalesReportView(APIView):
 
         except Exception as e:
             return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-class CartViewSet(viewsets.ModelViewSet):
+class CartViewSet(viewsets.ReadOnlyModelViewSet):
+    """Guests change their cart with `add_item` and `clear`, never by editing the record."""
     permission_classes = [AllowAny]
     
     def get_serializer_class(self):
@@ -1360,10 +1363,12 @@ class CartViewSet(viewsets.ModelViewSet):
              }, status=status.HTTP_403_FORBIDDEN)
 
         item_id = request.data.get('item_id')
-        quantity = int(request.data.get('quantity', 1))
-        
-        if not item_id:
+        if not item_id or not str(item_id).isdecimal():
             return Response({'error': 'Missing item_id'}, status=status.HTTP_400_BAD_REQUEST)
+        quantity = str(request.data.get('quantity', 1))
+        if not quantity.isdecimal() or not 1 <= int(quantity[:6]) <= 999:
+            return Response({'error': 'quantity must be a whole number from 1 to 999'}, status=status.HTTP_400_BAD_REQUEST)
+        quantity = int(quantity)
             
         # Get or create cart - ALWAYS use session.device (Server Authority)
         cart, created = Cart.objects.get_or_create(guest_session=session, device=session.device)
@@ -1371,7 +1376,7 @@ class CartViewSet(viewsets.ModelViewSet):
         # Add item
         from item.models import Item
         try:
-            item = Item.objects.get(id=item_id)
+            item = Item.objects.get(id=item_id, restaurant_id=session.device.restaurant_id)
         except Item.DoesNotExist:
             return Response({'error': 'Item not found'}, status=status.HTTP_404_NOT_FOUND)
             

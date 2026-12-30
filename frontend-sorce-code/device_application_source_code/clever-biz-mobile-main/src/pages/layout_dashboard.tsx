@@ -1,3 +1,4 @@
+import { shortTableName, tableLabel } from "@/lib/tableLabel";
 /* eslint-disable react-hooks/exhaustive-deps */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import {
@@ -6,11 +7,12 @@ import {
   type MenuItemAddedDetail,
 } from "@/components/dialog";
 import UpsellBottomSheet from "@/components/UpsellBottomSheet";
+import { SocketContext } from "@/components/SocketContext";
 import { useWebSocket } from "@/components/WebSocketContext";
 import { cn } from "clsx-for-tailwind";
 import { motion, AnimatePresence } from "motion/react";
 import toast from "react-hot-toast";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useNavigate, useLocation } from "react-router-dom";
 import { CartProvider, type CartItem, useCart } from "../context/CartContext";
 import { type CategoryItemType, CategoryItem } from "./dashboard/category-item";
@@ -688,6 +690,9 @@ const LayoutDashboard = () => {
   const [categories, setCategories] = useState<CategoryItemType[]>([]);
   const [categoriesLoaded, setCategoriesLoaded] = useState(false);
   const [itemsLoaded, setItemsLoaded] = useState(false);
+  // The search text that `items` answers. Only the whole menu can say what left it.
+  const [itemsSearch, setItemsSearch] = useState("");
+  const latestItemsRequest = useRef(0);
   const [isDetailOpen, setDetailOpen] = useState(false);
   const [selectedItemId, setSelectedItemId] = useState<number | null>(null);
   const [selectedItem, setSelectedItem] = useState<FoodItemTypes | null>(null);
@@ -716,7 +721,9 @@ const LayoutDashboard = () => {
     return [];
   }, [selectedCategory, categories]);
 
-  const { ws, setNewMessageFlag } = useWebSocket();
+  const { setNewMessageFlag } = useWebSocket();
+  // Menu changes arrive on the restaurant's live updates, not on the chat connection.
+  const ws = useContext(SocketContext)?.ws;
   const [lastUpdate, setLastUpdate] = useState<number>(0);
 
   // Listen for WebSocket messages to trigger refetch
@@ -904,6 +911,7 @@ const LayoutDashboard = () => {
   }, [lastUpdate]);
 
   const fetchItems = async () => {
+    const request = ++latestItemsRequest.current;
     const targetId = getRestaurantIdFromStorage() || restaurantId;
     const cachedItems = readMenuCache<FoodItemTypes>(targetId, "items");
     const hasVisibleItems = items.length > 0 || cachedItems.length > 0;
@@ -914,6 +922,7 @@ const LayoutDashboard = () => {
     }
     if (!items.length && cachedItems.length) {
       setItems(cachedItems);
+      setItemsSearch("");
     }
 
     try {
@@ -932,9 +941,12 @@ const LayoutDashboard = () => {
       }
 
       const response = await cachedGet(url, {}, { ttlMs: 30_000 });
+      // A slow answer to an earlier search must not replace the current menu.
+      if (request !== latestItemsRequest.current) return;
       const nextItems = normalizeListPayload<FoodItemTypes>(response.data);
       if (nextItems.length || !cachedItems.length) {
         setItems(nextItems);
+        setItemsSearch(search.trim());
       }
       if (nextItems.length) {
         if (!search.trim()) {
@@ -1012,13 +1024,13 @@ const LayoutDashboard = () => {
   const filteredItems = useMemo(() => {
     let result = [...items];
 
-    if (categories.length === 0) {
-      if (search.trim()) {
-        const query = search.trim().toLowerCase();
-        result = result.filter((item) => String(item.item_name || "").toLowerCase().includes(query));
-      }
-      return result;
+    // A search looks through the whole menu, not only the open category.
+    if (search.trim()) {
+      const query = search.trim().toLowerCase();
+      return result.filter((item) => String(item.item_name || "").toLowerCase().includes(query));
     }
+
+    if (categories.length === 0) return result;
 
     // Determine active main category
     let activeCategoryIndex = selectedCategory;
@@ -1044,11 +1056,6 @@ const LayoutDashboard = () => {
       }
     } else {
       return [];
-    }
-
-    if (search.trim()) {
-      const query = search.trim().toLowerCase();
-      result = result.filter((item) => String(item.item_name || "").toLowerCase().includes(query));
     }
 
     return result;
@@ -1161,7 +1168,7 @@ const LayoutDashboard = () => {
       <MenuCartReconciler
         items={items}
         restaurantId={getRestaurantIdFromStorage() || restaurantId}
-        ready={itemsLoaded && !search.trim()}
+        ready={itemsLoaded && !itemsSearch}
       />
       {!isSubRoute && <MenuUpsellPrimer items={filteredItems} />}
       <div
@@ -1262,7 +1269,7 @@ const LayoutDashboard = () => {
                     </div>
                     <div className="shrink-0 text-right">
                       <p className="text-[9px] font-bold uppercase tracking-wider text-white/60">Table</p>
-                      <p className="text-base font-bold leading-none text-white">{tableName || "–"}</p>
+                      <p className="text-base font-bold leading-none text-white">{shortTableName(tableName)}</p>
                     </div>
                   </div>
                 </section>
@@ -1278,7 +1285,7 @@ const LayoutDashboard = () => {
 
                     {tableName ? (
                       <div className="rounded-full border border-white/10 bg-white/10 px-3 py-1 backdrop-blur-md">
-                        <span className="text-xs font-bold text-foreground">Table {tableName}</span>
+                        <span className="text-xs font-bold text-foreground">{tableLabel(tableName)}</span>
                       </div>
                     ) : null}
                   </div>
@@ -1299,7 +1306,7 @@ const LayoutDashboard = () => {
                     </div>
                     {hasBranding ? (
                       <span className="shrink-0 rounded-full bg-brand-accent px-2.5 py-1 text-[10px] font-bold text-brand-accent-text">
-                        Table {tableName || "–"}
+                        {tableLabel(tableName)}
                       </span>
                     ) : null}
                   </div>
@@ -1312,10 +1319,11 @@ const LayoutDashboard = () => {
                       <CategoryItem
                         key={category.id}
                         cat={category}
-                        isActive={(selectedCategory !== null && categories[selectedCategory]?.id === category.id) || (selectedCategory === null && categories.indexOf(category) === 0)}
+                        isActive={!search.trim() && ((selectedCategory !== null && categories[selectedCategory]?.id === category.id) || (selectedCategory === null && categories.indexOf(category) === 0))}
                         onClick={() => {
                           setSelectedCategory(categories.indexOf(category));
                           setSelectedSubCategory(null);
+                          setSearch("");
                         }}
                       />
                     ))}
@@ -1329,7 +1337,10 @@ const LayoutDashboard = () => {
                       {subCategories.map((sub) => (
                         <button
                           key={sub.id}
-                          onClick={() => setSelectedSubCategory(sub.id)}
+                          onClick={() => {
+                            setSelectedSubCategory(sub.id);
+                            setSearch("");
+                          }}
                           className={cn(
                             "shrink-0 rounded-full border px-4 py-2 text-xs font-semibold transition-all duration-300",
                             selectedSubCategory === sub.id

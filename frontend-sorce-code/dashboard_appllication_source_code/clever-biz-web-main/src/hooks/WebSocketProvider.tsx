@@ -1,7 +1,7 @@
 import React, { createContext, useState, useEffect, useContext, useRef, useCallback } from "react";
 import toast from "react-hot-toast";
 import { getActiveRestaurantCurrency } from "../lib/utils";
-import { cachedGet } from "../lib/requestCache";
+import { cachedGet, invalidateApiCache } from "../lib/requestCache";
 import axiosInstance from "../lib/axios";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, Banknote, BellRing, Check, PackageCheck } from "lucide-react";
@@ -235,7 +235,7 @@ const WebSocketProvider = ({ children }) => {
 
   const handleCashCollected = useCallback(async (alert: StaffCashOrderAlert) => {
     if (alert.orderIds.length === 0) {
-      window.location.href = "/dashboard/orders";
+      window.location.href = "/staffadmindashboard";
       return;
     }
     try {
@@ -571,6 +571,8 @@ const WebSocketProvider = ({ children }) => {
         try {
           const parsedMessage = JSON.parse(event.data);
 
+          // Screens reload their orders on these events, so they must not get the copy from before.
+          if (/order|payment/.test(String(parsedMessage?.type))) invalidateApiCache("/orders");
           setResponse(parsedMessage);
           setMessages((prevMessages) => [...prevMessages, parsedMessage]);
 
@@ -622,9 +624,11 @@ const WebSocketProvider = ({ children }) => {
             );
             const amount = Number(parsedMessage.total_amount || 0);
             const total = Number(parsedMessage.order_total || parsedMessage.order?.total_price || amount || 0);
-            const alreadyPaid = Number(
+            const orderPaid = Number(
               parsedMessage.already_paid ?? Math.max(0, total - amount),
             );
+            // A share of the table's bill can be more than this one order's balance.
+            const alreadyPaid = amount > total - orderPaid ? 0 : orderPaid;
             setCashServiceAlerts((previous) => {
               const next: StaffCashOrderAlert = {
                 id: alertId,
@@ -639,7 +643,13 @@ const WebSocketProvider = ({ children }) => {
                 alreadyPaid,
                 orderIds,
               };
-              return [...previous.filter((entry) => entry.id !== alertId), next];
+              // The order list may already have raised the same request under another id.
+              return [
+                ...previous.filter((entry) => (
+                  entry.id !== alertId && !entry.orderIds.some((id) => orderIds.includes(id))
+                )),
+                next,
+              ];
             });
           }
 
@@ -691,7 +701,7 @@ const WebSocketProvider = ({ children }) => {
             toast((t) => (
               <div onClick={() => {
                 toast.dismiss(t.id);
-                window.location.href = "/dashboard/messages";
+                window.location.href = "/staffadmindashboard/messages";
               }} className="cursor-pointer">
                 <p className="font-bold text-lg">🔔 Assistance Requested!</p>
                 <p className="text-sm">{messageText}</p>

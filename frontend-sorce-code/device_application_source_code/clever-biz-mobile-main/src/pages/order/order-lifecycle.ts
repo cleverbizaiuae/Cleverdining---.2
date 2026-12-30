@@ -10,8 +10,9 @@ export const isFulfillmentComplete = (status: unknown): boolean =>
 export const shouldRemoveFromActiveOrders = (
   fulfillmentStatus: unknown,
   paymentStatus: unknown,
+  visitOpen = false,
 ): boolean => {
   const normalizedFulfillment = String(fulfillmentStatus || "").trim().toLowerCase();
   return normalizedFulfillment === "cancelled" ||
-    (isFulfillmentComplete(normalizedFulfillment) && isPaymentPaid(paymentStatus));
+    (!visitOpen && isFulfillmentComplete(normalizedFulfillment) && isPaymentPaid(paymentStatus));
 };

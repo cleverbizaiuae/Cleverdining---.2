@@ -347,7 +347,7 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
               </span>
               {hasDiscount && (
                 <span className="ml-2 inline-flex rounded-full bg-brand-accent px-2 py-1 text-[11px] font-bold text-brand-accent-text shadow-sm">
-                  {Number(item.discount_percentage).toFixed(0)}% OFF
+                  {Number(item.discount_percentage)}% OFF
                 </span>
               )}
             </div>
@@ -362,20 +362,12 @@ export const ModalFoodDetail: React.FC<ModalFoodDetailProps> = ({
                 {truncatedName}
               </h3>
 
-              <div className="flex items-center justify-center gap-3 text-sm text-muted-foreground">
-                <span className="flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
-                  Popular
+              {preparationTimeLabel && (
+                <span className="flex items-center gap-1 text-sm text-muted-foreground">
+                  <Clock3 className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  {preparationTimeLabel}
                 </span>
-                {preparationTimeLabel && (
-                  <>
-                    <span className="h-1 w-1 rounded-full bg-muted-foreground/40" />
-                    <span className="flex items-center gap-1">
-                      <Clock3 className="h-3.5 w-3.5" strokeWidth={1.8} />
-                      {preparationTimeLabel}
-                    </span>
-                  </>
-                )}
-              </div>
+              )}
 
               <p className="text-base text-muted-foreground leading-relaxed max-w-md mx-auto">
                 {loadError ? "Could not load this item. Please close and try again." : item?.description || "No description available for this item."}

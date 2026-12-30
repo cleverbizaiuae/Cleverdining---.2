@@ -8,6 +8,7 @@ from django.db.models.functions import TruncDay, TruncHour
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework import status
+from rest_framework.exceptions import MethodNotAllowed
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -18,6 +19,7 @@ from accounts.models import ChefStaff
 from device.models import Device
 from message.models import TableMessage
 from order.models import Order
+from order.service_sales import service_sales, service_sales_by_period
 from restaurant.models import Restaurant
 
 from .models import Lead
@@ -158,6 +160,9 @@ class DailyStatsAPIView(APIView):
 
         revenue = _to_decimal(paid_queryset.aggregate(total=Sum(RECORDED_AMOUNT))["total"])
         orders_count = active_queryset.count()
+        table_service = service_sales(restaurant_ids_for_request(request), today_start, today_end)
+        revenue += _to_decimal(table_service[0])
+        orders_count += table_service[1]
         average_order_value = revenue / orders_count if orders_count else Decimal("0.00")
         active_staff = ChefStaff.objects.filter(restaurant_id__in=restaurant_ids_for_request(request), action__in=WORKING_STAFF_ACTIONS).count()
 
@@ -203,22 +208,27 @@ class SalesAnalyticsAPIView(APIView):
             )
             .order_by("period")
         )
+        periods = {row["period"]: (_to_decimal(row["revenue"]), row["orders"]) for row in rows}
+        table_service = service_sales_by_period(restaurant_ids_for_request(request), start, end, trunc)
+        for period, (money, count) in table_service.items():
+            known = periods.get(period, (Decimal("0.00"), 0))
+            periods[period] = (known[0] + _to_decimal(money), known[1] + count)
 
         labels = []
         revenue = []
         orders = []
         chart_rows = []
-        for row in rows:
-            period = timezone.localtime(row["period"]) if row["period"] else None
-            label = period.strftime(label_format) if period else ""
-            total_revenue = float(row["revenue"] or 0)
-            total_orders = int(row["orders"] or 0)
+        for key in sorted(periods):
+            period = timezone.localtime(key)
+            label = period.strftime(label_format)
+            total_revenue = float(periods[key][0])
+            total_orders = periods[key][1]
             labels.append(label)
             revenue.append(total_revenue)
             orders.append(total_orders)
             chart_rows.append({
                 "label": label,
-                "date": period.isoformat() if period else None,
+                "date": period.isoformat(),
                 "revenue": total_revenue,
                 "orders": total_orders,
             })
@@ -240,7 +250,7 @@ class LeadsAPIView(APIView):
             restaurant_id__in=restaurant_ids_for_request(request)
         ).order_by("-last_seen")
         if identifier and identifier != "default":
-            queryset = queryset.filter(restaurant_id=identifier)
+            queryset = queryset.filter(restaurant_id=identifier) if identifier.isdecimal() else queryset.none()
         return Response({"leads": [_lead_payload(lead) for lead in queryset]})
 
     def patch(self, request, identifier):
@@ -297,7 +307,9 @@ class TableMessagesAPIView(APIView):
             return Response(_table_message_payload(message))
         return Response([_table_message_payload(message) for message in queryset[:250]])
 
-    def post(self, request):
+    def post(self, request, identifier=None):
+        if identifier:
+            raise MethodNotAllowed(request.method)
         table_number = request.data.get("tableNumber") or request.data.get("table_number")
         table_name = str(request.data.get("tableName") or request.data.get("table_name") or "").strip()
         device_id = request.data.get("deviceId") or request.data.get("device_id")
@@ -437,6 +449,8 @@ class TableMessagesAPIView(APIView):
             return Response({"error": "Invalid table message status"}, status=status.HTTP_400_BAD_REQUEST)
 
         messages = list(queryset)
+        if identifier and not messages:
+            return Response({"error": "Table message not found"}, status=status.HTTP_404_NOT_FOUND)
         promoted = []
         with transaction.atomic():
             updated = queryset.update(status=next_status, updated_at=timezone.now())

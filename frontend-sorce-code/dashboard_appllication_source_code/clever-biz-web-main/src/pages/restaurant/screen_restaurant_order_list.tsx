@@ -146,6 +146,13 @@ const isTerminalPaidOrder = (order: any) => {
   return info.isFullyPaid && ["delivered", "completed"].includes(info.fulfillmentStatus);
 };
 
+/** Keeps a status that staff cannot choose, such as "completed", from showing as "Pending". */
+const OtherStatusOption = ({ status }: { status: string }) => {
+  const value = status.toLowerCase();
+  if (["pending", "preparing", "served", "delivered", "cancelled"].includes(value)) return null;
+  return <option value={value} disabled>{value.replace(/_/g, " ")}</option>;
+};
+
 const ScreenRestaurantOrderList = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -194,6 +201,8 @@ const ScreenRestaurantOrderList = () => {
       response.type === 'order_created' ||
       response.type === 'cash_payment_alert' ||
       response.type === 'order_paid' ||
+      response.type === 'cash_payment_confirmed' ||
+      response.type === 'payment_status_update' ||
       response.type === 'order_updated' ||
       response.type === 'order_status_update' ||
       response.type === 'payment:created'
@@ -261,15 +270,20 @@ const ScreenRestaurantOrderList = () => {
     if (savedClosedDay) {
       setClosedDayDate(savedClosedDay);
     }
-    fetchGateways();
   }, []);
+
+  // Only people who can connect a payment account may read them.
+  const isManager = userRole === "owner" || userRole === "manager";
+  useEffect(() => {
+    if (isManager) void fetchGateways();
+  }, [isManager]);
 
   const fetchGateways = async () => {
     try {
       const { data } = await cachedGet("/api/payment-providers/enabled/", {}, { ttlMs: 30_000 });
       const list = Array.isArray(data) ? data : data.results || [];
       setAvailableGateways(list);
-      setConnectedGateways(list.filter((gw: any) => gw.credentialsConfigured || gw.is_active || gw.connectionStatus === "connected"));
+      setConnectedGateways(list.filter((gw: any) => gw.credentialsConfigured || gw.connectionStatus === "connected"));
     } catch (e) {
       console.warn("Failed to fetch provider framework gateways, falling back to legacy gateways", e);
       try {
@@ -371,7 +385,7 @@ const ScreenRestaurantOrderList = () => {
             <p className="font-bold text-sm">Cannot Close Day</p>
             <p className="text-xs mt-1 mb-1">{errorMsg}</p>
             <ul className="list-disc pl-4 text-[10px] bg-red-50 p-2 rounded">
-              {error.response.data.blocking_orders.slice(0, 3).map((o: any) => <li key={o.id}>Table {o.device__table_name} - {o.status}</li>)}
+              {error.response.data.blocking_orders.slice(0, 3).map((o: any) => <li key={o.id}>Order #{o.id} · {o.device__table_name} · {o.status}</li>)}
               {error.response.data.blocking_orders.length > 3 && <li>...and more</li>}
             </ul>
           </div>
@@ -449,6 +463,8 @@ const ScreenRestaurantOrderList = () => {
     if (info.fulfillmentStatus === "cancelled") return "Cancelled";
     if (info.isFullyPaid) return "Paid";
     if (info.isPartial) return `${formatMoney(info.remaining)} left`;
+    if (info.status === "pending_cash") return "Collect cash";
+    if (order.payments?.some((payment: { status?: string }) => payment.status === "refunded")) return "Refunded";
     return order.payment_status || "Unpaid";
   };
   const selectedPaymentInfo = selectedOrder ? getPaymentInfo(selectedOrder) : null;
@@ -540,12 +556,12 @@ const ScreenRestaurantOrderList = () => {
         <div className="p-5 border-b border-slate-200 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <h2 className="text-base font-bold text-slate-900">List of Orders</h2>
           <div className="flex flex-wrap items-center gap-3 lg:justify-end">
-            <button
+            {isManager && <button
               onClick={() => setShowCloseDayConfirm(true)}
               className="h-9 px-4 bg-[#0055FE] hover:bg-[#0047D1] text-white text-xs font-medium rounded-lg flex items-center gap-2 transition-colors shadow-sm"
             >
               <Moon size={14} /> Close Day
-            </button>
+            </button>}
             {closedDayDate && (
               <button
                 onClick={() => {
@@ -560,7 +576,7 @@ const ScreenRestaurantOrderList = () => {
             )}
 
             {/* Payment Dropdown - Only for Owner/Manager */}
-            {(userRole === 'owner' || userRole === 'manager') && (
+            {isManager && (
               <>
                 <div className="relative" ref={dropdownRef}>
                   <button
@@ -619,7 +635,7 @@ const ScreenRestaurantOrderList = () => {
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900">Order #{order.id}</p>
                     <div className="mt-1 flex items-center gap-2">
-                      <p className="text-xs text-slate-500">Table {order.tableNo || "N/A"}</p>
+                      <p className="text-xs text-slate-500">{order.tableNo || "No table"}</p>
                       <WalkInPill
                         order={order}
                         updating={walkInUpdatingIds.has(order.id)}
@@ -658,7 +674,8 @@ const ScreenRestaurantOrderList = () => {
                     title={isTerminalPaidOrder(order) ? "Paid delivered orders are final" : "Update order status"}
                     className={`min-w-0 flex-1 rounded-lg bg-slate-50 px-3 py-2 text-xs font-semibold uppercase outline-none disabled:cursor-not-allowed disabled:opacity-60 ${getStatusColor(order.status)}`}
                   >
-                    <option value="pending" className="text-yellow-600">Pending</option>
+                    <OtherStatusOption status={order.status} />
+<option value="pending" className="text-yellow-600">Pending</option>
                     <option value="preparing" className="text-orange-600">Preparing</option>
                     <option value="served" className="text-green-600">Ready (Served)</option>
                     <option value="delivered" className="text-green-700">Delivered</option>
@@ -733,7 +750,8 @@ const ScreenRestaurantOrderList = () => {
                         title={isTerminalPaidOrder(order) ? "Paid delivered orders are final" : "Update order status"}
                         className={`text-xs font-semibold uppercase bg-slate-50 border-none outline-none cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${getStatusColor(order.status)}`}
                       >
-                        <option value="pending" className="text-yellow-600">Pending</option>
+                        <OtherStatusOption status={order.status} />
+<option value="pending" className="text-yellow-600">Pending</option>
                         <option value="preparing" className="text-orange-600">Preparing</option>
                         <option value="served" className="text-green-600">Ready (Served)</option>
                         <option value="delivered" className="text-green-700">Delivered</option>
@@ -819,7 +837,7 @@ const ScreenRestaurantOrderList = () => {
               </p>
             </div>
             <p className="text-slate-500 text-xs mb-6 text-center">
-              This action cannot be undone locally.
+              This cannot be undone.
             </p>
             <div className="flex gap-3">
               <button
@@ -974,7 +992,7 @@ const ScreenRestaurantOrderList = () => {
                   <div className="flex justify-between text-xs">
                     <span className="text-slate-500">Status</span>
                     <span className={`font-bold uppercase ${selectedPaymentInfo?.isFullyPaid ? 'text-green-600' : selectedPaymentInfo?.isPartial ? 'text-amber-600' : 'text-red-500'}`}>
-                      {selectedPaymentInfo?.fulfillmentStatus === "cancelled" ? "Cancelled" : selectedPaymentInfo?.isFullyPaid ? "Paid" : selectedPaymentInfo?.isPartial ? "Partially Paid" : selectedOrder.payment_status || "Unpaid"}
+                      {selectedPaymentInfo?.fulfillmentStatus === "cancelled" ? "Cancelled" : selectedPaymentInfo?.isFullyPaid ? "Paid" : selectedPaymentInfo?.isPartial ? "Partially Paid" : paymentBadgeLabel(selectedOrder)}
                     </span>
                   </div>
                   {selectedPaymentInfo && (

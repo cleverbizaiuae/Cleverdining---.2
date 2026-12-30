@@ -3,7 +3,7 @@ from .models import User,ChefStaff,PasswordResetOTP,PasswordResetToken
 from rest_framework.generics import CreateAPIView
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from .serializers import RegisterSerializer,ChefStaffCreateSerializer,ChefStaffDetailSerializer,SendOTPSerializer, VerifyOTPSerializer, ResetPasswordSerializer,UserWithRestaurantSerializer,UserSerializer
+from .serializers import RegisterSerializer,ChefStaffCreateSerializer,ChefStaffDetailSerializer,SendOTPSerializer, VerifyOTPSerializer, UserWithRestaurantSerializer,UserSerializer
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
@@ -12,6 +12,7 @@ from rest_framework import viewsets, permissions
 from rest_framework.exceptions import PermissionDenied, ValidationError, AuthenticationFailed
 from rest_framework import filters
 from rest_framework.decorators import action
+from .access import restaurant_ids_for_user
 from .permissions import IsOwnerRole, IsOwnerChefOrStaff, IsSuperAdmin
 from .pagination import ChefAndStaffPagination
 from django.core.mail import send_mail
@@ -623,42 +624,38 @@ class VerifyOTPView(APIView):
 
 
 class ResetPasswordView(APIView):
+    """Retired: a verified code can't be tied to the person setting the password.
+
+    Passwords are reset with the emailed link (`ForgotPasswordView`).
+    """
     permission_classes = [AllowAny]
 
     def post(self, request):
-        serializer = ResetPasswordSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-
-        email = serializer.validated_data['email']
-        new_password = serializer.validated_data['new_password']
-
-        try:
-            user = otp_reset_users().get(email=email)
-        except User.DoesNotExist:
-            return Response({"detail": "User not found."}, status=status.HTTP_404_NOT_FOUND)
-
-        otp_exists = PasswordResetOTP.objects.filter(user=user, is_used=True).exists()
-        if not otp_exists:
-            return Response({"detail": "OTP not verified."}, status=status.HTTP_400_BAD_REQUEST)
-
-        user.set_password(new_password)
-        user.save()
-        PasswordResetOTP.objects.filter(user=user).delete()
-
-        return Response({"detail": "Password reset successfully."}, status=status.HTTP_200_OK)
+        return Response(
+            {"detail": "Please use Forgot password to get a reset link by email."},
+            status=status.HTTP_410_GONE,
+        )
 
 
 class UserInfoAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, user_id):
-        try:
-            user = User.objects.get(id=user_id)
-        except User.DoesNotExist:
+        user = User.objects.filter(id=user_id).first()
+        if not user or not self._may_view(request.user, user):
             raise NotFound(detail="User not found")
 
         serializer = UserSerializer(user)
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @staticmethod
+    def _may_view(viewer, user):
+        """People can look up themselves; owners and managers can also look up their own team."""
+        if viewer.pk == user.pk or IsSuperAdmin.allows_user(viewer):
+            return True
+        if viewer.role not in {"owner", "manager"}:
+            return False
+        return ChefStaff.objects.filter(user=user, restaurant_id__in=restaurant_ids_for_user(viewer)).exists()
 
 
 class ProfileView(APIView):
