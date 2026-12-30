@@ -7,11 +7,12 @@ import {
   type MenuItemAddedDetail,
 } from "@/components/dialog";
 import UpsellBottomSheet from "@/components/UpsellBottomSheet";
+import { SocketContext } from "@/components/SocketContext";
 import { useWebSocket } from "@/components/WebSocketContext";
 import { cn } from "clsx-for-tailwind";
 import { motion, AnimatePresence } from "motion/react";
 import toast from "react-hot-toast";
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Outlet, useNavigate, useLocation } from "react-router-dom";
 import { CartProvider, type CartItem, useCart } from "../context/CartContext";
 import { type CategoryItemType, CategoryItem } from "./dashboard/category-item";
@@ -720,7 +721,9 @@ const LayoutDashboard = () => {
     return [];
   }, [selectedCategory, categories]);
 
-  const { ws, setNewMessageFlag } = useWebSocket();
+  const { setNewMessageFlag } = useWebSocket();
+  // Menu changes arrive on the restaurant's live updates, not on the chat connection.
+  const ws = useContext(SocketContext)?.ws;
   const [lastUpdate, setLastUpdate] = useState<number>(0);
 
   // Listen for WebSocket messages to trigger refetch

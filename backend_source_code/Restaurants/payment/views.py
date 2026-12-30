@@ -17,6 +17,7 @@ from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from order.serializers import OrderDetailSerializer
 from message.models import ChatMessage
+from restaurant.exceptions import validation_text
 from restaurant.region_config import get_region_config
 from .split_bill import build_bill_summary
 from .schema_guard import ensure_payment_schema
@@ -287,7 +288,7 @@ class CreateBulkCheckoutSessionView(APIView):
                 })
                 return Response(result)
             except ValidationError as e:
-                return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+                return Response({'error': validation_text(e)}, status=status.HTTP_400_BAD_REQUEST)
             except Exception as e:
                 return Response({'error': f"Payment Init Failed: {str(e)}"}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -449,7 +450,7 @@ class CreateBulkCheckoutSessionView(APIView):
                  return Response(result)
 
              except ValidationError as e:
-                 return Response({'error': str(e)}, status=400)
+                 return Response({'error': validation_text(e)}, status=400)
              except Exception as e:
                  return Response({'error': f"Payment Init Failed: {str(e)}"}, status=500)
 
@@ -570,7 +571,7 @@ class CreateCheckoutSessionView(APIView):
             )
             return Response(result)
         except ValidationError as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': validation_text(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -601,7 +602,7 @@ class SplitBillSummaryView(APIView):
             payload = build_bill_summary(order)
             return Response(payload)
         except ValidationError as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': validation_text(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -642,7 +643,7 @@ class VerifyPaymentView(APIView):
             return Response(result)
 
         except ValidationError as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': validation_text(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
@@ -657,7 +658,7 @@ class PaymentWebhookView(APIView):
             PaymentService.handle_webhook(provider, request)
             return Response({'status': 'received'}, status=status.HTTP_200_OK)
         except ValidationError as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({'error': validation_text(e)}, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
             # Log error
             print(f"Webhook Error: {e}")

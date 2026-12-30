@@ -833,7 +833,7 @@ class BusinessDayViewSet(viewsets.ReadOnlyModelViewSet):
         
         if active_orders.exists():
             return Response({
-                "error": "Cannot close day. There are active active orders.",
+                "error": "Some orders are not finished. Mark them delivered or cancelled first.",
                 "blocking_orders": active_orders.values('id', 'status', 'device__table_name')
             }, status=400)
 
@@ -846,7 +846,7 @@ class BusinessDayViewSet(viewsets.ReadOnlyModelViewSet):
         # "Show a clear list of blocking items (tables / orders)"
         if active_sessions.exists():
              return Response({
-                "error": "Cannot close day. Active table sessions exist.",
+                "error": "Guests are still at these tables. Close the tables first.",
                 "blocking_tables": active_sessions.values('device__table_name')
             }, status=400)
 

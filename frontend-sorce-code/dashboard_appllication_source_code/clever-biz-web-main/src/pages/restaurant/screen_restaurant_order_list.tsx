@@ -283,7 +283,7 @@ const ScreenRestaurantOrderList = () => {
       const { data } = await cachedGet("/api/payment-providers/enabled/", {}, { ttlMs: 30_000 });
       const list = Array.isArray(data) ? data : data.results || [];
       setAvailableGateways(list);
-      setConnectedGateways(list.filter((gw: any) => gw.credentialsConfigured || gw.is_active || gw.connectionStatus === "connected"));
+      setConnectedGateways(list.filter((gw: any) => gw.credentialsConfigured || gw.connectionStatus === "connected"));
     } catch (e) {
       console.warn("Failed to fetch provider framework gateways, falling back to legacy gateways", e);
       try {
@@ -385,7 +385,7 @@ const ScreenRestaurantOrderList = () => {
             <p className="font-bold text-sm">Cannot Close Day</p>
             <p className="text-xs mt-1 mb-1">{errorMsg}</p>
             <ul className="list-disc pl-4 text-[10px] bg-red-50 p-2 rounded">
-              {error.response.data.blocking_orders.slice(0, 3).map((o: any) => <li key={o.id}>Table {o.device__table_name} - {o.status}</li>)}
+              {error.response.data.blocking_orders.slice(0, 3).map((o: any) => <li key={o.id}>Order #{o.id} · {o.device__table_name} · {o.status}</li>)}
               {error.response.data.blocking_orders.length > 3 && <li>...and more</li>}
             </ul>
           </div>
@@ -464,6 +464,7 @@ const ScreenRestaurantOrderList = () => {
     if (info.isFullyPaid) return "Paid";
     if (info.isPartial) return `${formatMoney(info.remaining)} left`;
     if (info.status === "pending_cash") return "Collect cash";
+    if (order.payments?.some((payment: { status?: string }) => payment.status === "refunded")) return "Refunded";
     return order.payment_status || "Unpaid";
   };
   const selectedPaymentInfo = selectedOrder ? getPaymentInfo(selectedOrder) : null;
@@ -634,7 +635,7 @@ const ScreenRestaurantOrderList = () => {
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900">Order #{order.id}</p>
                     <div className="mt-1 flex items-center gap-2">
-                      <p className="text-xs text-slate-500">Table {order.tableNo || "N/A"}</p>
+                      <p className="text-xs text-slate-500">{order.tableNo || "No table"}</p>
                       <WalkInPill
                         order={order}
                         updating={walkInUpdatingIds.has(order.id)}
@@ -836,7 +837,7 @@ const ScreenRestaurantOrderList = () => {
               </p>
             </div>
             <p className="text-slate-500 text-xs mb-6 text-center">
-              This action cannot be undone locally.
+              This cannot be undone.
             </p>
             <div className="flex gap-3">
               <button
