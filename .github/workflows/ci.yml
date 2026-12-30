@@ -52,8 +52,10 @@ jobs:
       - name: Django system checks
         run: python manage.py check
 
-      - name: Backend smoke tests
-        run: python manage.py test accounts device payment restaurant --verbosity=2
+      - name: Backend test suite
+        # Runs every test module under backend_source_code/Restaurants
+        # (Django test discovery), not just a hand-picked subset.
+        run: python manage.py test --noinput --verbosity=2
 
   dashboard-build:
     name: Dashboard Build
