@@ -484,8 +484,8 @@ const ScreenRestaurantManagement = () => {
             </select>
           </div>
           {formData.role === "cashier" && <label className="block text-sm font-medium">
-            Till passcode
-            <input type="password" inputMode="numeric" maxLength={10} autoComplete="new-password"
+            Till passcode <span className="text-red-500">*</span>
+            <input type="password" inputMode="numeric" maxLength={10} placeholder="6 to 10 numbers" autoComplete="new-password"
               className="mt-1 h-12 w-full rounded-xl border border-slate-200 px-4"
               value={formData.passcode} onChange={e => setFormData({ ...formData, passcode: e.target.value })} />
           </label>}
@@ -529,7 +529,7 @@ const ScreenRestaurantManagement = () => {
           </div>
           {formData.role === "cashier" && <label className="block text-sm font-medium">
             Till passcode
-            <input type="password" inputMode="numeric" maxLength={10} autoComplete="new-password"
+            <input type="password" inputMode="numeric" maxLength={10} placeholder="6 to 10 numbers" autoComplete="new-password"
               className="mt-1 h-12 w-full rounded-xl border border-slate-200 px-4"
               value={formData.passcode} onChange={e => setFormData({ ...formData, passcode: e.target.value })} />
           </label>}

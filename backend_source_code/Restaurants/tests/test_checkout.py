@@ -342,3 +342,13 @@ class ProviderMessageTests(CheckoutTestCase):
         payment = self.checkout()
         self.assertGreaterEqual(self.send("evt_5", payment.transaction_id, amount=1).status_code, 400)
         self.assertOrder(order, 0)
+
+
+class CashCollectionTests(CheckoutTestCase):
+    def test_every_floor_role_can_record_collected_cash(self):
+        for role in ("owner", "manager", "staff"):
+            with self.subTest(role=role):
+                order = self.order(100, session=GuestSession.objects.create(device=self.table, session_token=role))
+                self.cashier.force_authenticate(self.demo.owner if role == "owner" else self.demo.team[role])
+                self.take_cash(order)
+                self.assertOrder(order, 100, state="paid")

@@ -1,3 +1,5 @@
+import { servedCourse } from "@/lib/servingTime";
+import { tableLabel } from "@/lib/tableLabel";
 import { useNavigate } from "react-router-dom";
 import { AlertCircle, ArrowRight, Banknote, Clock3, Coffee, CreditCard, MapPin, Minus, Plus, ShoppingCart, Trash2, UtensilsCrossed, X, Zap } from "lucide-react";
 import { useCart, type CartItem } from "../context/CartContext";
@@ -54,10 +56,6 @@ import { getPreparationTimeLabel } from "../utils/preparationTime";
 import { shouldStartCheckoutAfterOrder } from "./cart-payment";
 import { cartLineKey } from "../context/cart-lines";
 import { AllergyCheckbox, LineRequest } from "../components/RequestFields";
-
-const DRINK_CATS = ["c2"];
-const COFFEE_CATS = ["c6"];
-const DESSERT_CATS = ["c3"];
 
 const DEFAULT_UPSELL_SETTINGS: UpsellSettingsSnapshot = {
   enabled: true,
@@ -130,13 +128,6 @@ const ScreenCart = () => {
       setPaymentMethod("cash");
     }
   }, [onlinePaymentAvailable, onlinePaymentLoading, paymentMethod]);
-
-  const getCategoryKey = (item: CartItem): string => {
-    if (Number.isInteger(item.category) && item.category > 0) {
-      return `c${item.category}`;
-    }
-    return String(item.category_name || "").trim().toLowerCase();
-  };
 
   const setTiming = (itemId: string, timing: TimingValue) => {
     setItemTimings((prev) => ({ ...prev, [itemId]: timing }));
@@ -481,7 +472,8 @@ const ScreenCart = () => {
         .filter(Boolean)
         .join(" ");
 
-      const paymentTag = `[PAYMENT:${paymentMethod}]`;
+      // Guests who pay after eating choose how to pay later, from their orders.
+      const paymentTag = payBeforeOrder ? `[PAYMENT:${paymentMethod}]` : "";
       const mergedNotes = [requestIsAllergy ? "" : request, timingNotes, paymentTag].filter(Boolean).join(" ");
       const pendingUpsellAcceptances = getPendingUpsellAcceptances()
         .filter((acceptance) => validCartItemIds.includes(acceptance.item));
@@ -490,7 +482,7 @@ const ScreenCart = () => {
         restaurant,
         device,
         order_items: orderItems,
-        payment_method: paymentMethod,
+        ...(payBeforeOrder ? { payment_method: paymentMethod } : {}),
         upsell_session_id: getUpsellSessionId(),
         upsell_acceptances: pendingUpsellAcceptances,
       };
@@ -683,7 +675,7 @@ const ScreenCart = () => {
     <div className="min-h-full bg-background text-foreground flex flex-col items-center pb-[160px]">
       <div className="w-full border-b border-border/30 bg-background/80 p-6 pb-4 shadow-sm shadow-black/20 backdrop-blur-md z-10">
         <h1 className="text-2xl font-black tracking-tight text-foreground">Your Order</h1>
-        <p className="text-sm text-muted-foreground mt-1">Table {tableNumber} · Check your items before ordering</p>
+        <p className="text-sm text-muted-foreground mt-1">{tableLabel(tableNumber)} · Check your items before ordering</p>
       </div>
       <div className="flex-1 flex flex-col gap-y-3 w-full max-w-2xl overflow-y-auto px-4 pt-4 pb-48">
         {validCartItems.length === 0 ? (
@@ -716,16 +708,11 @@ const ScreenCart = () => {
                 className="bg-card rounded-2xl p-3 pr-4 shadow-[0_16px_36px_rgba(0,0,0,0.18)] border border-border"
               >
                 {(() => {
-                  const categoryKey = getCategoryKey(item);
-                  const categoryName = String(item.category_name || "").toLowerCase();
-                  const isDrink =
-                    DRINK_CATS.includes(categoryKey) ||
-                    (!COFFEE_CATS.includes(categoryKey) && /drink|beverage|juice|soda/.test(categoryName));
-                  const isCoffee =
-                    COFFEE_CATS.includes(categoryKey) || /coffee|espresso|latte|cappuccino/.test(categoryName);
-                  const isDessert =
-                    DESSERT_CATS.includes(categoryKey) || /dessert|sweet|cake|ice\s?cream/.test(categoryName);
-                  const needsTiming = isDrink || isCoffee || isDessert;
+                  const course = servedCourse(item.category_name);
+                  const isDrink = course === "drink";
+                  const isCoffee = course === "coffee";
+                  const isDessert = course === "dessert";
+                  const needsTiming = course !== null;
                   const itemTiming = itemTimings[String(item.id)];
                   const unitPrice = getEffectiveItemPrice(item);
                   const originalPrice = getOriginalItemPrice(item);
@@ -984,7 +971,7 @@ const ScreenCart = () => {
               <div className="mt-2 flex items-center gap-2">
                 <span className="flex items-center gap-1 bg-secondary text-secondary-foreground text-xs font-semibold px-2.5 py-1 rounded-full">
                   <MapPin className="w-3 h-3" strokeWidth={1.8} />
-                  Table {tableNumber}
+                  {tableLabel(tableNumber)}
                 </span>
               </div>
             </div>

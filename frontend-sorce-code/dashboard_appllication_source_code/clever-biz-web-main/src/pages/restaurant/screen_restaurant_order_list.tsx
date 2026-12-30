@@ -201,6 +201,8 @@ const ScreenRestaurantOrderList = () => {
       response.type === 'order_created' ||
       response.type === 'cash_payment_alert' ||
       response.type === 'order_paid' ||
+      response.type === 'cash_payment_confirmed' ||
+      response.type === 'payment_status_update' ||
       response.type === 'order_updated' ||
       response.type === 'order_status_update' ||
       response.type === 'payment:created'
@@ -271,10 +273,10 @@ const ScreenRestaurantOrderList = () => {
   }, []);
 
   // Only people who can connect a payment account may read them.
-  const managesPayments = userRole === "owner" || userRole === "manager";
+  const isManager = userRole === "owner" || userRole === "manager";
   useEffect(() => {
-    if (managesPayments) void fetchGateways();
-  }, [managesPayments]);
+    if (isManager) void fetchGateways();
+  }, [isManager]);
 
   const fetchGateways = async () => {
     try {
@@ -461,6 +463,7 @@ const ScreenRestaurantOrderList = () => {
     if (info.fulfillmentStatus === "cancelled") return "Cancelled";
     if (info.isFullyPaid) return "Paid";
     if (info.isPartial) return `${formatMoney(info.remaining)} left`;
+    if (info.status === "pending_cash") return "Collect cash";
     return order.payment_status || "Unpaid";
   };
   const selectedPaymentInfo = selectedOrder ? getPaymentInfo(selectedOrder) : null;
@@ -552,12 +555,12 @@ const ScreenRestaurantOrderList = () => {
         <div className="p-5 border-b border-slate-200 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <h2 className="text-base font-bold text-slate-900">List of Orders</h2>
           <div className="flex flex-wrap items-center gap-3 lg:justify-end">
-            <button
+            {isManager && <button
               onClick={() => setShowCloseDayConfirm(true)}
               className="h-9 px-4 bg-[#0055FE] hover:bg-[#0047D1] text-white text-xs font-medium rounded-lg flex items-center gap-2 transition-colors shadow-sm"
             >
               <Moon size={14} /> Close Day
-            </button>
+            </button>}
             {closedDayDate && (
               <button
                 onClick={() => {
@@ -572,7 +575,7 @@ const ScreenRestaurantOrderList = () => {
             )}
 
             {/* Payment Dropdown - Only for Owner/Manager */}
-            {managesPayments && (
+            {isManager && (
               <>
                 <div className="relative" ref={dropdownRef}>
                   <button
@@ -988,7 +991,7 @@ const ScreenRestaurantOrderList = () => {
                   <div className="flex justify-between text-xs">
                     <span className="text-slate-500">Status</span>
                     <span className={`font-bold uppercase ${selectedPaymentInfo?.isFullyPaid ? 'text-green-600' : selectedPaymentInfo?.isPartial ? 'text-amber-600' : 'text-red-500'}`}>
-                      {selectedPaymentInfo?.fulfillmentStatus === "cancelled" ? "Cancelled" : selectedPaymentInfo?.isFullyPaid ? "Paid" : selectedPaymentInfo?.isPartial ? "Partially Paid" : selectedOrder.payment_status || "Unpaid"}
+                      {selectedPaymentInfo?.fulfillmentStatus === "cancelled" ? "Cancelled" : selectedPaymentInfo?.isFullyPaid ? "Paid" : selectedPaymentInfo?.isPartial ? "Partially Paid" : paymentBadgeLabel(selectedOrder)}
                     </span>
                   </div>
                   {selectedPaymentInfo && (

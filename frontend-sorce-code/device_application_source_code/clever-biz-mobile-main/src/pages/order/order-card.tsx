@@ -59,7 +59,7 @@ export const OrderCard = ({ order, isNew = false, isCashPending = false }: Order
         ? { icon: "👨‍🍳", label: "Preparing" }
         : {
             icon: "✅",
-            label: backendStatus === "delivered" || backendStatus === "completed" ? "Delivered" : "Served",
+            label: backendStatus === "delivered" || backendStatus === "completed" ? "Delivered" : "Ready",
           };
 
   const fmt = (value: number) => {

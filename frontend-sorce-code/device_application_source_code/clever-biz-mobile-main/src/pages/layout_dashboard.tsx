@@ -1,3 +1,4 @@
+import { shortTableName, tableLabel } from "@/lib/tableLabel";
 /* eslint-disable react-hooks/exhaustive-deps */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import {
@@ -1270,7 +1271,7 @@ const LayoutDashboard = () => {
                     </div>
                     <div className="shrink-0 text-right">
                       <p className="text-[9px] font-bold uppercase tracking-wider text-white/60">Table</p>
-                      <p className="text-base font-bold leading-none text-white">{tableName || "–"}</p>
+                      <p className="text-base font-bold leading-none text-white">{shortTableName(tableName)}</p>
                     </div>
                   </div>
                 </section>
@@ -1286,7 +1287,7 @@ const LayoutDashboard = () => {
 
                     {tableName ? (
                       <div className="rounded-full border border-white/10 bg-white/10 px-3 py-1 backdrop-blur-md">
-                        <span className="text-xs font-bold text-foreground">Table {tableName}</span>
+                        <span className="text-xs font-bold text-foreground">{tableLabel(tableName)}</span>
                       </div>
                     ) : null}
                   </div>
@@ -1307,7 +1308,7 @@ const LayoutDashboard = () => {
                     </div>
                     {hasBranding ? (
                       <span className="shrink-0 rounded-full bg-brand-accent px-2.5 py-1 text-[10px] font-bold text-brand-accent-text">
-                        Table {tableName || "–"}
+                        {tableLabel(tableName)}
                       </span>
                     ) : null}
                   </div>

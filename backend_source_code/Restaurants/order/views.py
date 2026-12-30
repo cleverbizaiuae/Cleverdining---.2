@@ -270,7 +270,7 @@ class ConfirmCashPaymentAPIView(APIView):
                     pk=pk,
                     restaurant_id__in=ChefStaff.objects.filter(
                         user=request.user,
-                        action='accepted',
+                        action__in=['active', 'accepted'],
                     ).values('restaurant_id'),
                 )
         except Order.DoesNotExist:
