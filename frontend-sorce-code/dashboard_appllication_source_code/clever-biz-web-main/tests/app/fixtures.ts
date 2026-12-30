@@ -105,18 +105,32 @@ export class Restaurant {
     return { id: table.id, name, link: `${CUSTOMER_URL}/?id=${table.id}&table=${name}&restaurant_id=1` };
   }
 
+  /** A dish of its own, so a test can hide it without disturbing the others. */
+  async addDish(name: string): Promise<{ id: number }> {
+    const { category } = (await this.menu()).find((item) => item.item_name === "Truffle Pasta")!;
+    return ok(await this.request.post(`${API_URL}/owners/items/`, {
+      headers: this.headers,
+      multipart: { item_name: name, price: "15", description: name, category: String(category), availability: "true" },
+    }));
+  }
+
+  private async menu() {
+    const menu = await ok(await this.request.get(`${API_URL}/api/customer/items/?restaurant_id=1&page_size=500`));
+    return (menu.results ?? menu) as { id: number; item_name: string; category: number }[];
+  }
+
   /** A guest who scanned the table and ordered on their phone. */
   async guestOrders(table: Table, dishes: Dish[], extra: object = {}) {
     const visit = await ok(await this.request.post(`${API_URL}/api/customer/qr/resolve-table/`, {
       data: { device_id: table.id, restaurant_id: 1 }, headers: { "X-Guest-Session-Token": "" },
     }));
     const guest = { "X-Guest-Session-Token": visit.session_token };
-    const menu = await ok(await this.request.get(`${API_URL}/api/customer/items/?restaurant_id=1&page_size=500`));
+    const menu = await this.menu();
     const order = await ok(await this.request.post(`${API_URL}/api/customer/orders/`, {
       headers: guest,
       data: {
         order_items: dishes.map(({ name, quantity = 1 }) => ({
-          item: (menu.results ?? menu).find((item: { item_name: string }) => item.item_name === name).id, quantity,
+          item: menu.find((item) => item.item_name === name)!.id, quantity,
         })),
         ...extra,
       },

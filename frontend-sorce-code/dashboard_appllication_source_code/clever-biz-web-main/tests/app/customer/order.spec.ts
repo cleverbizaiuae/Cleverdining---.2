@@ -62,6 +62,29 @@ test("a guest scans the table, orders with an allergy and follows the order", as
   await expect(page.getByText(/Preparing/).first()).toBeVisible({ timeout: 30_000 });
 });
 
+test("a dish that sells out leaves the open menu straight away", async ({ page, request }) => {
+  const restaurant = await Restaurant.open(request);
+  const table = await restaurant.addTable();
+  const name = `Soup ${table.name}`;
+  const soup = await restaurant.addDish(name);
+  await scan(page, table);
+  await expect(dish(page, name)).toBeVisible();
+  await restaurant.patch(`/owners/items/${soup.id}/`, { availability: false });
+  await expect(dish(page, name)).toBeHidden();
+});
+
+test("a guest is told to ask for service when the restaurant stops QR orders", async ({ page, request, problems }) => {
+  const table = await (await Restaurant.open(request)).addTable();
+  await scan(page, table);
+  await page.route("**/api/customer/qr/context/", (route) => route.fulfill({ status: 403, json: {}, headers: { "Access-Control-Allow-Origin": "*" } }));
+  await page.reload();
+  const message = page.getByText("Please ask your server to place your order.");
+  await expect(message).toBeVisible();
+  // Nothing may cover the message, such as the coloured cover shown while the app starts.
+  await message.click();
+  problems.splice(0, problems.length, ...problems.filter((problem) => !problem.startsWith("403 GET /api/customer/qr/context/")));
+});
+
 test("searching the menu and clearing the search keeps the cart", async ({ page, request }) => {
   const table = await (await Restaurant.open(request)).addTable();
   await scan(page, table);
